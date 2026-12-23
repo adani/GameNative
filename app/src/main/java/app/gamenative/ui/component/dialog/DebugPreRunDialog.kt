@@ -12,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -22,8 +21,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import app.gamenative.R
-import app.gamenative.api.SupportApi
-import app.gamenative.billing.Membership
 import app.gamenative.ui.component.RingButton
 import app.gamenative.ui.component.RingTextButton
 import app.gamenative.ui.component.focusOnOpen
@@ -39,7 +36,6 @@ fun DebugPreRunDialog(
     onDismiss: () -> Unit,
 ) {
     if (visible) {
-        val appChat by SupportApi.available
         Dialog(onDismissRequest = onDismiss) {
             ThemedDialogSurface(
                 modifier = Modifier
@@ -71,36 +67,7 @@ fun DebugPreRunDialog(
                             modifier = Modifier.padding(bottom = 16.dp),
                         )
                         Text(
-                            text = stringResource(
-                                when (appChat) {
-                                    true -> R.string.debug_prerun_message_1_app
-                                    false -> R.string.debug_prerun_message_1
-                                    null -> R.string.debug_prerun_message_1_neutral
-                                },
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier
-                                .align(Alignment.Start)
-                                .padding(bottom = 8.dp),
-                        )
-                        val planLine = when {
-                            Membership.aiTrialUsed() -> R.string.debug_prerun_message_2
-                            !Membership.aiTrialOffered() -> null
-                            appChat == true -> R.string.debug_prerun_message_2_app
-                            else -> R.string.debug_trial_note
-                        }
-                        planLine?.let {
-                            Text(
-                                text = stringResource(it),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .align(Alignment.Start)
-                                    .padding(bottom = 8.dp),
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.debug_prerun_message_3),
+                            text = stringResource(R.string.debug_prerun_message_byo),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier
                                 .align(Alignment.Start)

@@ -1,0 +1,607 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "GameNative BYO Cloud AI Agent API",
+    "description": "Local-first handoff API between the GameNative Android APK and a user-hosted cloud AI agent server. Requires no GameNative account, registration, or paid subscription.",
+    "version": "1.0.0",
+    "contact": {
+      "name": "GameNative",
+      "url": "https://github.com/GameNative"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://10.0.2.2:8787",
+      "description": "Local mock server (Android emulator loopback)"
+    },
+    {
+      "url": "https://your-ai-server.example.com",
+      "description": "User-hosted production AI agent server"
+    }
+  ],
+  "security": [
+    {},
+    { "bearerAuth": [] }
+  ],
+  "tags": [
+    { "name": "Health", "description": "Connectivity and capability discovery." },
+    { "name": "Handoff", "description": "Send reports, logs, messages, listings, and feedback to the AI agent." },
+    { "name": "Jobs", "description": "Poll and cancel asynchronous AI agent jobs." },
+    { "name": "Files", "description": "Upload requested game files and download agent artifacts." }
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Check server health and capabilities",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Server is reachable and ready",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/v1/handoff": {
+      "post": {
+        "tags": ["Handoff"],
+        "summary": "Hand off a conversation turn or debug report to the cloud AI agent",
+        "operationId": "postHandoff",
+        "parameters": [
+          {
+            "name": "X-GN-Features",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "example": "patches,components,fixes,registry,listing,components2" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HandoffPayload" }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["payload"],
+                "properties": {
+                  "payload": { "$ref": "#/components/schemas/HandoffPayload" },
+                  "log": { "type": "string", "format": "binary", "description": "Gzipped Wine/guest debug log (log.gz)" },
+                  "perf": { "type": "string", "format": "binary", "description": "Session performance JSON (perf.json)" },
+                  "logcat": { "type": "string", "format": "binary", "description": "Gzipped Android logcat (logcat.gz)" },
+                  "cpu_profile": { "type": "string", "format": "binary", "description": "CPU profile JSON (cpu_profile.json)" },
+                  "exit_trace": { "type": "string", "format": "binary", "description": "Hard-exit trace text (exit_trace.txt)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Completed synchronously or acknowledged",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HandoffResponse" }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted for asynchronous processing",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HandoffResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ErrorResponse" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "413": { "$ref": "#/components/responses/ErrorResponse" },
+          "500": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/jobs/{job_id}": {
+      "get": {
+        "tags": ["Jobs"],
+        "summary": "Poll status and result of an async agent job",
+        "operationId": "getJob",
+        "parameters": [
+          { "name": "job_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current job status and optional replies",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/JobResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": ["Jobs"],
+        "summary": "Request cancellation of an in-flight job",
+        "operationId": "cancelJob",
+        "parameters": [
+          { "name": "job_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Cancellation accepted" },
+          "204": { "description": "Cancellation accepted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/files/begin": {
+      "post": {
+        "tags": ["Files"],
+        "summary": "Allocate an upload target for a requested game file",
+        "operationId": "beginFileUpload",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FileBeginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Upload slot granted",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FileBeginResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ErrorResponse" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/v1/files/blob/{file_id}": {
+      "put": {
+        "tags": ["Files"],
+        "summary": "Upload raw file bytes for a mock/self-hosted file slot",
+        "operationId": "uploadFileBlob",
+        "parameters": [
+          { "name": "file_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "X-Sha256", "in": "header", "required": false, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": { "type": "string", "format": "binary" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "File uploaded" },
+          "400": { "$ref": "#/components/responses/ErrorResponse" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/artifacts/{artifact_id}": {
+      "get": {
+        "tags": ["Files"],
+        "summary": "Download an attachment, patch file, or custom component package",
+        "operationId": "downloadArtifact",
+        "parameters": [
+          { "name": "artifact_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifact bytes",
+            "content": {
+              "application/octet-stream": {
+                "schema": { "type": "string", "format": "binary" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Optional API key configured in GameNative Settings → AI Help Server."
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing or invalid Bearer token",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
+          }
+        }
+      },
+      "ErrorResponse": {
+        "description": "Error envelope",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorObject": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "retryable": { "type": "boolean", "default": false }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "$ref": "#/components/schemas/ErrorObject" }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "service": { "type": "string" },
+          "version": { "type": "string" },
+          "agent": { "type": "string" },
+          "capabilities": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "HandoffPayload": {
+        "type": "object",
+        "required": ["api_version", "conversation_id", "turn_id", "turn_type"],
+        "properties": {
+          "api_version": { "type": "integer", "enum": [1] },
+          "conversation_id": { "type": "string" },
+          "turn_id": { "type": "string" },
+          "turn_type": {
+            "type": "string",
+            "enum": [
+              "report",
+              "logs",
+              "message",
+              "listing",
+              "files_uploaded",
+              "fix_request",
+              "outcome",
+              "patch_outcome",
+              "component_outcome"
+            ]
+          },
+          "client": {
+            "type": "object",
+            "properties": {
+              "app_version": { "type": "string" },
+              "features": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "game": {
+            "type": "object",
+            "properties": {
+              "app_id": { "type": "string", "nullable": true },
+              "name": { "type": "string" }
+            }
+          },
+          "device": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "model": { "type": "string" },
+              "manufacturer": { "type": "string" },
+              "soc": { "type": "string", "nullable": true },
+              "gpu": { "type": "string" },
+              "android_version": { "type": "string" }
+            }
+          },
+          "message": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "text": { "type": "string" }
+            }
+          },
+          "report": { "type": "object", "nullable": true, "additionalProperties": true },
+          "history": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/HistoryItem" }
+          },
+          "files_context": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "request_id": { "type": "string" },
+              "uploaded_files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file_id": { "type": "string" },
+                    "path": { "type": "string" },
+                    "size": { "type": "integer", "format": "int64" },
+                    "sha256": { "type": "string" }
+                  }
+                }
+              },
+              "listings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": { "type": "string" },
+                    "truncated": { "type": "boolean" },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": { "type": "string" },
+                          "size": { "type": "integer", "format": "int64" },
+                          "dir": { "type": "boolean" },
+                          "mtime": { "type": "integer", "format": "int64" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "feedback": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "kind": { "type": "string" },
+              "solved": { "type": "boolean", "nullable": true },
+              "note": { "type": "string", "nullable": true },
+              "target_id": { "type": "string", "nullable": true },
+              "status": { "type": "string", "nullable": true },
+              "detail": { "type": "string", "nullable": true }
+            }
+          }
+        }
+      },
+      "HistoryItem": {
+        "type": "object",
+        "required": ["id", "role", "text", "created_at"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "role": { "type": "string", "enum": ["user", "agent", "staff", "notice"] },
+          "text": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "is_report": { "type": "boolean" }
+        }
+      },
+      "Progress": {
+        "type": "object",
+        "required": ["stage"],
+        "properties": {
+          "stage": { "type": "string", "enum": ["queued", "analysing", "building", "answered", "failed"] },
+          "position": { "type": "integer", "nullable": true },
+          "eta_seconds": { "type": "integer", "format": "int64", "nullable": true },
+          "started_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "detail": { "type": "string", "nullable": true }
+        }
+      },
+      "Attachment": {
+        "type": "object",
+        "required": ["filename"],
+        "properties": {
+          "filename": { "type": "string" },
+          "size": { "type": "integer", "format": "int64", "nullable": true },
+          "url": { "type": "string", "nullable": true }
+        }
+      },
+      "DebugRunParams": {
+        "type": "object",
+        "properties": {
+          "winedebug": { "type": "array", "items": { "type": "string" } },
+          "env": { "type": "object", "additionalProperties": { "type": "string" } },
+          "attach": { "type": "array", "items": { "type": "string", "enum": ["logcat", "perf", "wrapper_diag", "cpu"] } },
+          "minSeconds": { "type": "integer", "nullable": true },
+          "instruction": { "type": "string", "nullable": true }
+        }
+      },
+      "SuggestionCard": {
+        "type": "object",
+        "required": ["v", "changes"],
+        "properties": {
+          "v": { "type": "integer", "enum": [1] },
+          "changes": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": ["key"],
+              "properties": {
+                "key": { "type": "string" },
+                "name": { "type": "string", "nullable": true },
+                "op": { "type": "string", "enum": ["set", "unset"], "nullable": true },
+                "from": { "type": "string", "nullable": true },
+                "to": { "type": "string", "nullable": true },
+                "why": { "type": "string", "nullable": true }
+              }
+            }
+          },
+          "rerun": { "type": "boolean" },
+          "run": { "$ref": "#/components/schemas/DebugRunParams" }
+        }
+      },
+      "FilesRequestCard": {
+        "type": "object",
+        "required": ["v", "requestId", "files"],
+        "properties": {
+          "v": { "type": "integer", "enum": [1] },
+          "requestId": { "type": "string" },
+          "note": { "type": "string", "nullable": true },
+          "files": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "required": ["path"],
+              "properties": {
+                "path": { "type": "string" },
+                "list": { "type": "boolean" },
+                "depth": { "type": "integer", "minimum": 1, "maximum": 2 },
+                "maxBytes": { "type": "integer", "format": "int64" },
+                "why": { "type": "string", "nullable": true }
+              }
+            }
+          }
+        }
+      },
+      "PatchCard": {
+        "type": "object",
+        "required": ["v", "patchsetId", "ops"],
+        "properties": {
+          "v": { "type": "integer", "enum": [1] },
+          "patchsetId": { "type": "string" },
+          "summary": { "type": "string", "nullable": true },
+          "rerun": { "type": "boolean" },
+          "run": { "$ref": "#/components/schemas/DebugRunParams" },
+          "ops": { "type": "array", "maxItems": 8, "items": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      "ComponentCard": {
+        "type": "object",
+        "required": ["v", "componentId", "component", "apply"],
+        "properties": {
+          "v": { "type": "integer", "enum": [1] },
+          "componentId": { "type": "string" },
+          "summary": { "type": "string", "nullable": true },
+          "component": {
+            "type": "object",
+            "required": ["type", "packageFormat", "versionName", "artifactUrl", "sha256", "size"],
+            "properties": {
+              "type": { "type": "string", "enum": ["turnip", "wrapper", "fexcore", "box64", "dxvk", "vkd3d", "proton", "lsfg"] },
+              "packageFormat": { "type": "string", "enum": ["adrenotools-zip", "content-package", "lsfg-layer-zip"] },
+              "versionName": { "type": "string" },
+              "artifactKey": { "type": "string", "nullable": true },
+              "artifactUrl": { "type": "string" },
+              "sha256": { "type": "string" },
+              "size": { "type": "integer", "format": "int64" },
+              "source": {
+                "type": "object",
+                "properties": {
+                  "repo": { "type": "string", "nullable": true },
+                  "ref": { "type": "string", "nullable": true },
+                  "run": { "type": "string", "nullable": true }
+                }
+              }
+            }
+          },
+          "apply": {
+            "type": "object",
+            "required": ["key", "value"],
+            "properties": {
+              "key": { "type": "string" },
+              "value": { "type": "string" }
+            }
+          },
+          "rerun": { "type": "boolean" },
+          "run": { "$ref": "#/components/schemas/DebugRunParams" }
+        }
+      },
+      "ReplyObject": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string" },
+          "author_name": { "type": "string", "nullable": true },
+          "attachments": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Attachment" }
+          },
+          "suggestion": { "$ref": "#/components/schemas/SuggestionCard" },
+          "files_request": { "$ref": "#/components/schemas/FilesRequestCard" },
+          "patch": { "$ref": "#/components/schemas/PatchCard" },
+          "component": { "$ref": "#/components/schemas/ComponentCard" }
+        }
+      },
+      "HandoffResponse": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "job_id": { "type": "string", "nullable": true },
+          "status": {
+            "type": "string",
+            "enum": ["queued", "analysing", "building", "completed", "acknowledged", "failed"]
+          },
+          "progress": { "$ref": "#/components/schemas/Progress" },
+          "poll_after_ms": { "type": "integer", "nullable": true },
+          "reply": { "$ref": "#/components/schemas/ReplyObject" },
+          "replies": { "type": "array", "items": { "$ref": "#/components/schemas/ReplyObject" } },
+          "prompted": { "type": "boolean" },
+          "needs_cpu_run": { "type": "boolean" },
+          "error": { "$ref": "#/components/schemas/ErrorObject" }
+        }
+      },
+      "JobResponse": {
+        "type": "object",
+        "required": ["job_id", "status"],
+        "properties": {
+          "job_id": { "type": "string" },
+          "status": { "type": "string", "enum": ["queued", "analysing", "building", "completed", "failed"] },
+          "progress": { "$ref": "#/components/schemas/Progress" },
+          "poll_after_ms": { "type": "integer", "nullable": true },
+          "reply": { "$ref": "#/components/schemas/ReplyObject" },
+          "replies": { "type": "array", "items": { "$ref": "#/components/schemas/ReplyObject" } },
+          "error": { "$ref": "#/components/schemas/ErrorObject" }
+        }
+      },
+      "FileBeginRequest": {
+        "type": "object",
+        "required": ["conversation_id", "request_id", "path", "size", "sha256"],
+        "properties": {
+          "conversation_id": { "type": "string" },
+          "request_id": { "type": "string" },
+          "path": { "type": "string" },
+          "size": { "type": "integer", "format": "int64" },
+          "sha256": { "type": "string" }
+        }
+      },
+      "FileBeginResponse": {
+        "type": "object",
+        "required": ["file_id", "put_url"],
+        "properties": {
+          "file_id": { "type": "string" },
+          "put_url": { "type": "string" },
+          "method": { "type": "string", "default": "PUT" },
+          "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+          "expires_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      }
+    }
+  }
+}

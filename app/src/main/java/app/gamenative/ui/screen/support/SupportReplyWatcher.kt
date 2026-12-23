@@ -2,7 +2,7 @@ package app.gamenative.ui.screen.support
 
 import androidx.compose.runtime.mutableStateOf
 import app.gamenative.PrefManager
-import app.gamenative.api.ApiResult
+import app.gamenative.api.AiServerConfig
 import app.gamenative.api.SupportApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -15,7 +15,7 @@ object SupportReplyWatcher {
     data class Ready(val conversationId: String, val game: String)
 
     private const val TAG = "SupportReplyWatcher"
-    private const val POLL_MS = 60_000L
+    private const val POLL_MS = 3_000L
     private const val MAX_SEEN = 200
 
     val unread = mutableStateOf<Set<String>>(emptySet())
@@ -68,6 +68,25 @@ object SupportReplyWatcher {
             save(map)
         }
         if (conversationId in unread.value) unread.value = unread.value - conversationId
+    }
+
+    @Synchronized
+    fun remove(conversationId: String) {
+        watched.remove(conversationId)
+        val map = seenMap()
+        if (map.remove(conversationId) != null) save(map)
+        if (conversationId in unread.value) unread.value = unread.value - conversationId
+        if (ready.value?.conversationId == conversationId) ready.value = null
+    }
+
+    @Synchronized
+    fun clearAll() {
+        watched.clear()
+        seen = HashMap()
+        save(emptyMap())
+        unread.value = emptySet()
+        ready.value = null
+        lastPending = false
     }
 
     @Synchronized
@@ -134,26 +153,17 @@ object SupportReplyWatcher {
     }
 
     private suspend fun pollOnce(): Boolean {
-        if (!PrefManager.gameNativeSignedIn.value || SupportApi.available.value == false) return false
-        if (!hasHistory()) return false
-        return when (val result = SupportApi.listConversations()) {
-            is ApiResult.Success -> {
-                observe(result.data)
-                lastPending
-            }
-            is ApiResult.NetworkError -> lastPending
-            is ApiResult.HttpError -> false
-        }
+        if (!AiServerConfig.isConfigured()) return false
+        val stillWaiting = LocalSupportRepository.pollAllWaitingJobs()
+        observe(LocalSupportRepository.listConversations())
+        return stillWaiting || lastPending
     }
-
-    @Synchronized
-    private fun hasHistory(): Boolean = watched.isNotEmpty() || seenMap().isNotEmpty()
 
     private fun seenMap(): MutableMap<String, Long> {
         seen?.let { return it }
         val loaded = HashMap<String, Long>()
         try {
-            val raw = PrefManager.supportLastSeen
+            val raw = runCatching { PrefManager.supportLastSeen }.getOrDefault("")
             if (raw.isNotEmpty()) {
                 val json = JSONObject(raw)
                 json.keys().forEach { key -> loaded[key] = json.optLong(key, 0L) }
@@ -169,7 +179,7 @@ object SupportReplyWatcher {
         try {
             val json = JSONObject()
             map.forEach { (key, value) -> json.put(key, value) }
-            PrefManager.supportLastSeen = json.toString()
+            runCatching { PrefManager.supportLastSeen = json.toString() }
         } catch (e: Exception) {
             Timber.tag(TAG).w("last-seen write failed: ${e.javaClass.simpleName}")
         }

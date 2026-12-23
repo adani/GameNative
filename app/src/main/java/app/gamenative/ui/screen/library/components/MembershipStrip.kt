@@ -148,18 +148,9 @@ private fun plansFromPrice(): String {
         ?: stringResource(R.string.support_see_plans)
 }
 
-/** What AI Help gives this account: the plan's answers, replies and custom fixes, or whether the free analysis is still there; null when not known. */
+/** AI Help now runs locally via a user-configured BYO server, not a paid plan. */
 @Composable
-private fun aiHelpLine(): String? {
-    val fixes = Membership.monthlyFixes(AccountApi.account.value?.tier)
-    return when {
-        fixes != null -> pluralStringResource(R.plurals.membership_ai_fixes, fixes, fixes)
-        Membership.isMember() -> null
-        Membership.aiTrialOffered() -> stringResource(R.string.debug_signin_first_free)
-        Membership.aiTrialUsed() -> stringResource(R.string.membership_ai_trial_used)
-        else -> null
-    }
-}
+private fun aiHelpLine(): String? = null
 
 /** The profile card's resting look: the card color, and for a member a wash of the brand colors with one light sweep on open. */
 @Composable
@@ -389,11 +380,6 @@ internal fun MembershipSheet(
     val winsCount = if (wins.isEmpty()) null else pluralStringResource(R.plurals.membership_wins_count, wins.size, wins.size)
     val optimizeDetail = listOfNotNull(line?.let { planText(OptimizeStatus.entitlementPill(it)) } ?: optimizeAllowance(), winsCount)
         .takeIf { it.isNotEmpty() }?.joinToString(" · ")
-    val aiDetail = when (AccountApi.account.value?.tier) {
-        "basic" -> stringResource(R.string.debug_paywall_tier5_body)
-        "pro", "patron" -> stringResource(R.string.debug_paywall_tier10_body)
-        else -> null
-    }
     val paidTier = Membership.isPaidTier(AccountApi.account.value?.tier)
 
     Dialog(
@@ -433,11 +419,6 @@ internal fun MembershipSheet(
                         detail = optimizeDetail,
                         where = stringResource(R.string.membership_sheet_optimize_how),
                         wins = wins.take(MAX_SHEET_WINS),
-                    )
-                    PlanSection(
-                        title = stringResource(R.string.support_title),
-                        detail = aiDetail,
-                        where = stringResource(R.string.membership_sheet_ai_how),
                     )
                 }
                 manageMessage?.let {

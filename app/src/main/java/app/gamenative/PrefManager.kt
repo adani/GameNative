@@ -96,6 +96,9 @@ object PrefManager {
                 removePref(oldRefreshToken)
             }
         }
+        aiServerBaseUrlState.value = aiServerBaseUrl
+        aiUseBuiltInMockState.value = aiUseBuiltInMock
+        aiServerApiKeyPresent.value = runCatching { aiServerApiKey.isNotEmpty() }.getOrDefault(false)
     }
 
     fun clearPreferences() {
@@ -1362,6 +1365,42 @@ object PrefManager {
         get() = getPref(SUPPORT_LAST_SEEN, "")
         set(value) {
             setPref(SUPPORT_LAST_SEEN, value)
+        }
+
+    private val AI_SERVER_BASE_URL = stringPreferencesKey("ai_server_base_url")
+    val aiServerBaseUrlState = mutableStateOf("")
+    var aiServerBaseUrl: String
+        get() = getPref(AI_SERVER_BASE_URL, "")
+        set(value) {
+            val trimmed = value.trim()
+            setPref(AI_SERVER_BASE_URL, trimmed)
+            aiServerBaseUrlState.value = trimmed
+        }
+
+    private val AI_SERVER_API_KEY_ENC = byteArrayPreferencesKey("ai_server_api_key_enc")
+    val aiServerApiKeyPresent = mutableStateOf(false)
+    var aiServerApiKey: String
+        get() {
+            val encryptedBytes = getPref(AI_SERVER_API_KEY_ENC, ByteArray(0))
+            return if (encryptedBytes.isEmpty()) "" else String(Crypto.decrypt(encryptedBytes))
+        }
+        set(value) {
+            val trimmed = value.trim()
+            if (trimmed.isEmpty()) {
+                removePref(AI_SERVER_API_KEY_ENC)
+            } else {
+                setPref(AI_SERVER_API_KEY_ENC, Crypto.encrypt(trimmed.toByteArray()))
+            }
+            aiServerApiKeyPresent.value = trimmed.isNotEmpty()
+        }
+
+    private val AI_USE_BUILTIN_MOCK = booleanPreferencesKey("ai_use_builtin_mock")
+    val aiUseBuiltInMockState = mutableStateOf(false)
+    var aiUseBuiltInMock: Boolean
+        get() = getPref(AI_USE_BUILTIN_MOCK, false)
+        set(value) {
+            setPref(AI_USE_BUILTIN_MOCK, value)
+            aiUseBuiltInMockState.value = value
         }
 
     private val GAMENATIVE_ACCESS_TOKEN_ENC = byteArrayPreferencesKey("gamenative_access_token_enc")

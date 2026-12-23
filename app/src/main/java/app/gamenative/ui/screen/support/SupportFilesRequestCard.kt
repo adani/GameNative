@@ -105,8 +105,8 @@ private suspend fun uploadOne(
     requestId: String,
     local: LocalFile,
     onState: (UploadState) -> Unit,
-): UploadState {
-    val file = local.file ?: return UploadState.Failed("")
+): Pair<UploadState, app.gamenative.api.AiAgentModels.UploadedFileInfo?> {
+    val file = local.file ?: return UploadState.Failed("") to null
     val job: Job = currentCoroutineContext().job
     return try {
         onState(UploadState.Hashing(0f))
@@ -114,22 +114,27 @@ private suspend fun uploadOne(
         val hash = withContext(Dispatchers.IO) {
             SupportGameFiles.sha256(file, job) { onState(UploadState.Hashing(it)) }
         }
-        val slot = when (val begin = SupportApi.filesBegin(conversationId, requestId, local.item.path, size, hash)) {
-            is ApiResult.Success -> begin.data
-            else -> return UploadState.Failed(describe(begin))
-        }
         onState(UploadState.Uploading(0f))
-        val put = SupportApi.uploadToSignedUrl(slot.putUrl, file, size, hash) { onState(UploadState.Uploading(it)) }
-        if (put !is ApiResult.Success) return UploadState.Failed(describe(put))
-        val done = SupportApi.filesDone(conversationId, slot.fileId)
-        if (done !is ApiResult.Success) return UploadState.Failed(describe(done))
-        UploadState.Uploaded
+        when (
+            val result = LocalSupportRepository.uploadRequestedFile(
+                conversationId = conversationId,
+                requestId = requestId,
+                path = local.item.path,
+                file = file,
+                size = size,
+                sha256 = hash,
+                onProgress = { onState(UploadState.Uploading(it)) },
+            )
+        ) {
+            is ApiResult.Success -> UploadState.Uploaded to result.data
+            else -> UploadState.Failed(describe(result)) to null
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         currentCoroutineContext().ensureActive()
         Timber.w(e, "Uploading a requested support file failed")
-        UploadState.Failed(e.message ?: e.javaClass.simpleName)
+        UploadState.Failed(e.message ?: e.javaClass.simpleName) to null
     }
 }
 
@@ -142,7 +147,7 @@ private suspend fun sendListing(conversationId: String, requestId: String, local
         listing.entries.forEach {
             entries.put(JSONObject().put("name", it.name).put("size", it.size).put("dir", it.dir).put("mtime", it.mtime))
         }
-        when (val sent = SupportApi.filesListing(conversationId, requestId, local.item.path, entries, listing.truncated)) {
+        when (val sent = LocalSupportRepository.sendFolderListing(conversationId, requestId, local.item.path, entries, listing.truncated)) {
             is ApiResult.Success -> UploadState.Listed(listing.entries.size)
             else -> UploadState.Failed(describe(sent))
         }
@@ -216,10 +221,18 @@ internal fun FilesRequestCard(
         status = null
         val job = scope.launch {
             var allDone = true
+            val uploaded = mutableListOf<app.gamenative.api.AiAgentModels.UploadedFileInfo>()
             for ((index, local) in uploadable) {
-                val result = uploadOne(conversationId, request.requestId, local) { states[index] = it }
+                val (result, info) = uploadOne(conversationId, request.requestId, local) { states[index] = it }
                 states[index] = result
-                if (result != UploadState.Uploaded) allDone = false
+                if (result == UploadState.Uploaded && info != null) {
+                    uploaded += info
+                } else {
+                    allDone = false
+                }
+            }
+            if (uploaded.isNotEmpty()) {
+                LocalSupportRepository.completeFilesUpload(conversationId, request.requestId, uploaded)
             }
             if (allDone) status = FilesStatus.Done
         }

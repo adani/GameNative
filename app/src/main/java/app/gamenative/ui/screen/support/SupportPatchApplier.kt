@@ -161,8 +161,7 @@ object SupportPatchApplier {
 
     private suspend fun postOutcome(conversationId: String, patchsetId: String, status: String, detail: String?) {
         try {
-            val result = SupportApi.patchOutcome(conversationId, patchsetId, status, detail)
-            if (result !is ApiResult.Success) Timber.w("Posting patch outcome $status failed: $result")
+            LocalSupportRepository.reportPatchOutcome(conversationId, patchsetId, status, detail)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -206,7 +205,7 @@ object SupportPatchApplier {
                 val dest = File(cache, "$index")
                 val url = op.artifactUrl ?: throw StepFailure("no artifact for ${op.path}")
                 onProgress(Step.DOWNLOAD, 0f, op.path)
-                when (val result = SupportApi.downloadSigned(url, dest) { onProgress(Step.DOWNLOAD, it, op.path) }) {
+                when (val result = LocalSupportRepository.downloadArtifact(url, dest) { onProgress(Step.DOWNLOAD, it, op.path) }) {
                     is ApiResult.Success -> if (result.data != op.sha256) throw StepFailure("artifact hash differs for ${op.path}")
                     is ApiResult.HttpError -> throw StepFailure("artifact download HTTP ${result.code} for ${op.path}")
                     is ApiResult.NetworkError -> throw StepFailure("artifact download failed for ${op.path}")

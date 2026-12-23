@@ -191,7 +191,7 @@ object SupportRunFollowUp {
             val afterUpload = current.phase == Phase.SENT
             if (afterUpload) update { it.copy(answer = Answer.SENDING) }
             scope.launch {
-                val result = SupportApi.setOutcome(conversationId, worked)
+                val result = LocalSupportRepository.setOutcome(conversationId, worked)
                 if (result is ApiResult.Success) _updates.tryEmit(conversationId to SupportApi.Posted(null, result.data))
                 if (!afterUpload) return@launch
                 val extra = details.trim().take(SupportApi.TEXT_MAX)
@@ -227,7 +227,8 @@ object SupportRunFollowUp {
         val conversationId = state.value?.conversationId ?: return
         update { it.copy(answer = Answer.SENDING) }
         scope.launch {
-            val result = SupportApi.postMessage(conversationId, text)
+            LocalSupportRepository.init(context)
+            val result = LocalSupportRepository.sendMessage(conversationId, text)
             if (result is ApiResult.Success) {
                 _updates.tryEmit(conversationId to result.data)
                 SupportReportSubmitter.watchForReply(context, result.data.conversation, conversationId, gameName)

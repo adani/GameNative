@@ -277,8 +277,7 @@ object SupportComponentApplier {
 
     private suspend fun postOutcome(conversationId: String, componentId: String, status: String, detail: String?) {
         try {
-            val result = SupportApi.componentOutcome(conversationId, componentId, status, detail)
-            if (result !is ApiResult.Success) Timber.w("Posting component outcome $status failed: $result")
+            LocalSupportRepository.reportComponentOutcome(conversationId, componentId, status, detail)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -319,7 +318,7 @@ object SupportComponentApplier {
             cache.mkdirs()
             val file = File(cache, if (driver || layer) "package.zip" else "package.wcp")
             onProgress(Step.DOWNLOAD, 0f)
-            when (val result = SupportApi.downloadSigned(component.artifactUrl, file) { onProgress(Step.DOWNLOAD, it) }) {
+            when (val result = LocalSupportRepository.downloadArtifact(component.artifactUrl, file) { onProgress(Step.DOWNLOAD, it) }) {
                 is ApiResult.Success -> if (result.data != component.sha256) {
                     outcome = SupportApi.PATCH_HASH_MISMATCH to "artifact ${result.data.take(12)}, expected ${component.sha256.take(12)}"
                     return@withContext Result.HashMismatch

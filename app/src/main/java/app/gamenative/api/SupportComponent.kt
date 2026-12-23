@@ -77,7 +77,7 @@ data class SupportComponent(
 
         fun isValidVersion(value: String?): Boolean = value != null && VERSION.matches(value)
 
-        fun parse(json: JSONObject?): SupportComponent? {
+        fun parse(json: JSONObject?, baseUrl: String? = null): SupportComponent? {
             if (json == null) return null
             if (json.optInt("v", 0) != 1) return null
             val componentId = json.cardText("componentId")
@@ -100,7 +100,9 @@ data class SupportComponent(
             if (!SupportPatch.isSha256(sha256)) return null
             val size = if (component.has("size") && !component.isNull("size")) component.optLong("size", -1L) else -1L
             if (size !in 1..MAX_SIZE) return null
-            val artifactUrl = component.cardText("artifactUrl")?.takeIf { it.startsWith("https://") } ?: return null
+            val rawUrl = component.cardText("artifactUrl") ?: return null
+            if (!AiServerConfig.isAllowedArtifactUrl(rawUrl, baseUrl)) return null
+            val artifactUrl = if (baseUrl != null) AiServerConfig.resolveEndpoint(rawUrl, baseUrl) ?: return null else rawUrl
 
             val source = component.optJSONObject("source")
             return SupportComponent(

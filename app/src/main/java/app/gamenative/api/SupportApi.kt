@@ -65,6 +65,7 @@ object SupportApi {
     const val REASON_FIX_QUOTA = "fix_quota"
     const val REASON_FIX_UPGRADE = "fix_upgrade"
     const val REASON_MEMBERSHIP = "membership"
+    const val REASON_NOT_CONFIGURED = "not_configured"
 
     const val STAGE_QUEUED = "queued"
     const val STAGE_ANALYSING = "analysing"
@@ -880,6 +881,20 @@ object SupportApi {
         }
     }
 
+    private fun resolveTransferUrl(url: String): String? {
+        val baseUrl = AiServerConfig.effectiveBaseUrl()
+        if (!AiServerConfig.isAllowedArtifactUrl(url, baseUrl)) return null
+        return AiServerConfig.resolveEndpoint(url, baseUrl)
+    }
+
+    private fun Request.Builder.withOptionalSameOriginAuth(resolvedUrl: String): Request.Builder {
+        val apiKey = AiServerConfig.apiKeyOrNull()
+        if (apiKey != null && AiServerConfig.isSameOrigin(resolvedUrl)) {
+            header("Authorization", "Bearer $apiKey")
+        }
+        return this
+    }
+
     suspend fun uploadToSignedUrl(
         putUrl: String,
         file: File,
@@ -887,11 +902,12 @@ object SupportApi {
         sha256: String,
         onProgress: ((Float) -> Unit)? = null,
     ): ApiResult<Unit> = withContext(Dispatchers.IO) {
-        if (!putUrl.startsWith("https://")) return@withContext ApiResult.HttpError(400, "bad_url")
+        val resolved = resolveTransferUrl(putUrl) ?: return@withContext ApiResult.HttpError(400, "bad_url")
         try {
             val request = Request.Builder()
-                .url(putUrl)
+                .url(resolved)
                 .header("x-sha256", sha256)
+                .withOptionalSameOriginAuth(resolved)
                 .put(FileStreamBody(file, size, coroutineContext.job, onProgress))
                 .build()
             val code = transferClient.newCall(request).execute().use { it.code }
@@ -916,11 +932,11 @@ object SupportApi {
         client: OkHttpClient = transferClient,
         onProgress: ((Float) -> Unit)? = null,
     ): ApiResult<String> = withContext(Dispatchers.IO) {
-        if (!url.startsWith("https://")) return@withContext ApiResult.HttpError(400, "bad_url")
+        val resolved = resolveTransferUrl(url) ?: return@withContext ApiResult.HttpError(400, "bad_url")
         try {
             destination.parentFile?.mkdirs()
             val job = coroutineContext.job
-            val request = Request.Builder().url(url).get().build()
+            val request = Request.Builder().url(resolved).withOptionalSameOriginAuth(resolved).get().build()
             val result: Pair<String?, Int> = client.newCall(request).executeCancellable { response ->
                 if (!response.isSuccessful) return@executeCancellable null to response.code
                 val total = response.body.contentLength()
@@ -973,10 +989,15 @@ object SupportApi {
         maxBytes: Long,
         client: OkHttpClient = transferClient,
     ): ApiResult<Long> = withContext(Dispatchers.IO) {
-        if (!url.startsWith("https://")) return@withContext ApiResult.HttpError(400, "bad_url")
+        val resolved = resolveTransferUrl(url) ?: return@withContext ApiResult.HttpError(400, "bad_url")
         try {
             val job = coroutineContext.job
-            val request = Request.Builder().url(url).header("Range", "bytes=$offset-").get().build()
+            val request = Request.Builder()
+                .url(resolved)
+                .header("Range", "bytes=$offset-")
+                .withOptionalSameOriginAuth(resolved)
+                .get()
+                .build()
             val result: Pair<Long?, Int> = client.newCall(request).executeCancellable { response ->
                 // A 200 is the whole object: the server did not honor the range.
                 val ranged = response.code == 206 && response.header("Content-Range").orEmpty().startsWith("bytes $offset-")

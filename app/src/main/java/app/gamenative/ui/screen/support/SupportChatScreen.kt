@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -38,21 +39,25 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,7 +65,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -157,6 +161,7 @@ internal fun ColumnScope.SupportChat(
     viewModel: SupportViewModel,
     onBack: () -> Unit,
     onStartDebugRun: (String) -> Unit,
+    onOpenServerConfig: () -> Unit,
     lastFocus: FocusRequester,
     backFocus: FocusRequester,
 ) {
@@ -166,7 +171,6 @@ internal fun ColumnScope.SupportChat(
     val chat = viewModel.chat
     val conversation = chat.conversation
     val conversationId = chat.conversationId
-    var upgradeReason by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     var focusedKey by remember { mutableStateOf<String?>(null) }
     var initialFocusDone by rememberSaveable(conversationId) { mutableStateOf(false) }
@@ -176,11 +180,11 @@ internal fun ColumnScope.SupportChat(
     val runBusy = run?.busy == true
     val runFocus = remember { FocusRequester() }
     val items = chatItems(chat, runCheck = run != null, hideOutcome = run?.asking == true)
-    val upgradeOpen by rememberUpdatedState(upgradeReason != null)
     val clock = rememberSupportClock(conversation?.progress?.active == true)
     var fixRequestOpen by rememberSaveable(conversationId) { mutableStateOf(false) }
     var fixRequestBusy by remember(conversationId) { mutableStateOf(false) }
     var fixRequestError by remember(conversationId) { mutableStateOf<String?>(null) }
+    var confirmDelete by rememberSaveable(conversationId) { mutableStateOf(false) }
     val notifyOffer = rememberNotifyOffer(conversation)
 
     LaunchedEffect(conversationId, lifecycleOwner) {
@@ -202,7 +206,7 @@ internal fun ColumnScope.SupportChat(
             if (event == Lifecycle.Event.ON_PAUSE) paused = true
             if (event == Lifecycle.Event.ON_RESUME && paused) {
                 paused = false
-                if (!upgradeOpen) viewModel.refreshAfterResume()
+                viewModel.refreshAfterResume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -252,18 +256,33 @@ internal fun ColumnScope.SupportChat(
         if (lastVisible >= info.totalItemsCount - 2) listState.animateScrollToItem(items.size + 1)
     }
 
-    SupportUpgradeDialog(
-        visible = upgradeReason != null,
-        reason = upgradeReason,
-        onCheckoutReturn = { viewModel.refreshConversation() },
-        onDismiss = { upgradeReason = null },
-    )
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.support_delete_conversation)) },
+            text = { Text(stringResource(R.string.support_delete_conversation_confirm)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        viewModel.deleteConversation(conversationId, onDeleted = onBack)
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 
-    val fixQuotaFallback = stringResource(R.string.support_fix_quota)
     val fixFailedText = stringResource(R.string.support_fix_request_failed)
     if (fixRequestOpen) {
         SupportFixRequestDialog(
-            fixes = conversation?.fixes,
+            fixes = null,
             busy = fixRequestBusy,
             error = fixRequestError,
             onRun = {
@@ -271,7 +290,7 @@ internal fun ColumnScope.SupportChat(
                 if (targetAppId != null && !fixRequestBusy) {
                     fixRequestBusy = true
                     scope.launch {
-                        when (val result = SupportApi.fixRequest(conversationId)) {
+                        when (val result = viewModel.requestFix(conversationId)) {
                             is SupportApi.FixRequestResult.Started -> {
                                 fixRequestOpen = false
                                 if (result.prompted) {
@@ -286,15 +305,13 @@ internal fun ColumnScope.SupportChat(
                                 SupportSession.startedRunFrom(targetAppId, conversationId)
                                 onStartDebugRun(targetAppId)
                             }
-                            is SupportApi.FixRequestResult.Quota -> fixRequestError = result.message
-                                ?: result.resetsAt?.let { context.getString(R.string.support_fix_quota_resets, fixResetDate(it)) }
-                                ?: fixQuotaFallback
                             SupportApi.FixRequestResult.InProgress -> fixRequestError = context.getString(R.string.support_fix_request_in_progress)
-                            SupportApi.FixRequestResult.UpgradeRequired -> {
-                                fixRequestOpen = false
-                                upgradeReason = SupportApi.REASON_FIX_UPGRADE
+                            is SupportApi.FixRequestResult.Failed -> fixRequestError = if (result.reason == SupportApi.REASON_NOT_CONFIGURED) {
+                                context.getString(R.string.support_problem_not_configured)
+                            } else {
+                                fixFailedText
                             }
-                            is SupportApi.FixRequestResult.Failed -> fixRequestError = fixFailedText
+                            else -> fixRequestError = fixFailedText
                         }
                         fixRequestBusy = false
                     }
@@ -312,7 +329,24 @@ internal fun ColumnScope.SupportChat(
         subtitle = conversation?.let { conversationLabel(it, clock) },
         onBack = onBack,
         backFocus = backFocus,
-    )
+    ) {
+        val settingsInteraction = remember { MutableInteractionSource() }
+        IconButton(
+            onClick = onOpenServerConfig,
+            interactionSource = settingsInteraction,
+            modifier = Modifier.focusRing(settingsInteraction, CircleShape, width = 2.dp),
+        ) {
+            Icon(imageVector = Icons.Filled.Settings, contentDescription = stringResource(R.string.settings_ai_server_title))
+        }
+        val deleteInteraction = remember { MutableInteractionSource() }
+        IconButton(
+            onClick = { confirmDelete = true },
+            interactionSource = deleteInteraction,
+            modifier = Modifier.focusRing(deleteInteraction, CircleShape, width = 2.dp),
+        ) {
+            Icon(imageVector = Icons.Filled.DeleteOutline, contentDescription = stringResource(R.string.support_delete_conversation))
+        }
+    }
 
     val appId = conversation?.appId
     val composerAllowed = conversation?.composer?.allowed ?: false
@@ -340,15 +374,14 @@ internal fun ColumnScope.SupportChat(
                 }
             },
         )
-        if (conversation?.fixes != null && chat.messages.any { it.kind == SupportApi.KIND_AGENT }) {
+        if (appId != null && chat.messages.any { it.kind == SupportApi.KIND_AGENT }) {
             ActionButton(
                 text = stringResource(R.string.support_fix_request_action),
                 icon = Icons.Filled.Build,
-                enabled = appId != null && !runBusy && conversation?.fixes?.reason != "fix_in_progress",
+                enabled = !runBusy && conversation?.fixes?.reason != "fix_in_progress",
                 onClick = {
                     fixRequestError = null
                     fixRequestOpen = true
-                    viewModel.refreshConversation()
                 },
             )
         }
@@ -421,7 +454,6 @@ internal fun ColumnScope.SupportChat(
                                     onAttachment = { attachment ->
                                         viewModel.downloadAttachment(context, attachment) { file -> shareFile(context, file) }
                                     },
-                                    onUpgrade = { upgradeReason = it },
                                 )
                                 item.message.suggestion?.let { suggestion ->
                                     SuggestionCard(
@@ -463,8 +495,8 @@ internal fun ColumnScope.SupportChat(
                                 first = item.first,
                                 progress = conversation?.progress,
                                 clock = clock,
-                                retryEnabled = appId != null && uploadProgress == null && !chat.sending && !runBusy,
-                                onRetry = { viewModel.sendLogs(context) },
+                                retryEnabled = uploadProgress == null && !chat.sending && !runBusy,
+                                onRetry = { viewModel.retryFailed(context) },
                                 onNotify = notifyOffer,
                             )
                             ChatItem.OutcomePrompt -> OutcomePromptCard(
@@ -496,7 +528,7 @@ internal fun ColumnScope.SupportChat(
                                         SupportSession.startedRunFrom(targetAppId, conversationId)
                                         onStartDebugRun(targetAppId)
                                     },
-                                    onUpgrade = { upgradeReason = it },
+                                    onConfigureServer = onOpenServerConfig,
                                 )
                             }
                         }
@@ -542,8 +574,7 @@ internal fun ColumnScope.SupportChat(
     if (conversation != null && !conversation.composer.allowed) {
         LockedComposer(
             reason = conversation.composer.reason,
-            resetsAt = conversation.composer.resetsAt,
-            onUpgrade = { upgradeReason = conversation.composer.reason ?: SupportApi.REASON_UPGRADE_REQUIRED },
+            onConfigureServer = onOpenServerConfig,
         )
     } else if (conversation != null) {
         val answering = run?.takesReply == true
@@ -651,12 +682,11 @@ private fun MessageItem(
     message: SupportApi.Message,
     downloadingUrl: String?,
     onAttachment: (SupportApi.Attachment) -> Unit,
-    onUpgrade: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     when (message.kind) {
-        SupportApi.KIND_NOTICE -> NoticeCard(notice = message.notice, fallbackText = noticeText(message), onUpgrade = onUpgrade)
+        SupportApi.KIND_NOTICE -> NoticeCard(notice = message.notice, fallbackText = noticeText(message))
         else -> {
             val mine = message.kind == SupportApi.KIND_USER
             val staff = message.kind == SupportApi.KIND_STAFF
@@ -764,16 +794,6 @@ private fun ChipButton(
     )
 }
 
-private val knownUpgradeReasons = setOf(
-    SupportApi.REASON_UPGRADE_REQUIRED,
-    SupportApi.REASON_NO_SUBSCRIPTION,
-    SupportApi.REASON_TRIAL_USED,
-    SupportApi.REASON_FAIR_USE,
-    SupportApi.REASON_REPLY_CAP,
-    SupportApi.REASON_FIX_QUOTA,
-    SupportApi.REASON_FIX_UPGRADE,
-)
-
 private fun noticeText(message: SupportApi.Message): String? =
     when (val notice = message.notice) {
         is SupportApi.Notice.Other -> notice.message
@@ -786,47 +806,10 @@ private fun noticeText(message: SupportApi.Message): String? =
 private fun NoticeCard(
     notice: SupportApi.Notice?,
     fallbackText: String?,
-    onUpgrade: (String) -> Unit,
 ) {
     when (notice) {
-        is SupportApi.Notice.Upgrade -> FocusableCard(
-            modifier = Modifier.fillMaxWidth(),
-            border = BorderStroke(1.dp, PluviaTheme.colors.accentPurple),
-            isFocusable = false,
-        ) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.WorkspacePremium,
-                        contentDescription = null,
-                        tint = PluviaTheme.colors.accentPurple,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(
-                        text = stringResource(
-                            if (upgradeOffered(notice.reason)) R.string.support_upgrade_title else R.string.support_limit_title,
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Text(
-                    text = if (notice.reason in knownUpgradeReasons) {
-                        upgradeReasonText(notice.reason, notice.resetsAt, notice.message)
-                    } else {
-                        notice.message ?: fallbackText ?: upgradeReasonText(notice.reason)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
-                )
-                if (upgradeOffered(notice.reason)) {
-                    FocusableButton(
-                        text = stringResource(R.string.support_see_plans),
-                        onClick = { onUpgrade(notice.reason) },
-                    )
-                }
-            }
+        is SupportApi.Notice.Upgrade -> FocusableCard(modifier = Modifier.fillMaxWidth()) {
+            Text(text = notice.message ?: fallbackText.orEmpty(), style = MaterialTheme.typography.bodyMedium)
         }
         is SupportApi.Notice.Limit -> FocusableCard(modifier = Modifier.fillMaxWidth()) {
             val text = when {
@@ -971,12 +954,8 @@ private fun OutcomePromptCard(
 @Composable
 private fun runFailureText(failure: SupportReportSubmitter.Outcome?): String =
     when (failure) {
-        is SupportReportSubmitter.Outcome.Forbidden -> upgradeReasonText(failure.reason)
-        SupportReportSubmitter.Outcome.PlanPending -> stringResource(R.string.support_plan_pending)
+        SupportReportSubmitter.Outcome.NotConfigured -> stringResource(R.string.support_problem_not_configured)
         SupportReportSubmitter.Outcome.RateLimited -> stringResource(R.string.support_problem_rate_limited)
-        SupportReportSubmitter.Outcome.LimitReached -> fairUseReasonText(SupportApi.lastFairUse?.hoursLeft())
-        SupportReportSubmitter.Outcome.SignedOut -> stringResource(R.string.support_problem_unauthorized)
-        SupportReportSubmitter.Outcome.Unavailable -> stringResource(R.string.support_problem_unavailable)
         else -> stringResource(R.string.support_run_check_failed)
     }
 
@@ -990,7 +969,7 @@ private fun RunCheckCard(
     onSendOffered: () -> Unit,
     onDismissOffer: () -> Unit,
     onNewRun: () -> Unit,
-    onUpgrade: (String) -> Unit,
+    onConfigureServer: () -> Unit,
 ) {
     when (state.phase) {
         SupportRunFollowUp.Phase.NO_LOG -> FocusableCard(modifier = Modifier.fillMaxWidth(), isFocusable = false) {
@@ -1079,10 +1058,10 @@ private fun RunCheckCard(
                                 text = stringResource(R.string.support_progress_retry),
                                 onClick = onRetry,
                             )
-                            if (failure is SupportReportSubmitter.Outcome.Forbidden) {
+                            if (failure == SupportReportSubmitter.Outcome.NotConfigured) {
                                 FocusableButton(
-                                    text = stringResource(R.string.support_see_plans),
-                                    onClick = { onUpgrade(failure.reason) },
+                                    text = stringResource(R.string.support_setup_configure),
+                                    onClick = onConfigureServer,
                                 )
                             }
                         }
@@ -1137,7 +1116,7 @@ private fun RunCheckCard(
 }
 
 @Composable
-private fun LockedComposer(reason: String?, resetsAt: Long?, onUpgrade: () -> Unit) {
+private fun LockedComposer(reason: String?, onConfigureServer: () -> Unit) {
     if (reason == SupportApi.REASON_ANALYSING) {
         Text(
             text = stringResource(R.string.support_composer_analysing),
@@ -1155,18 +1134,16 @@ private fun LockedComposer(reason: String?, resetsAt: Long?, onUpgrade: () -> Un
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Text(
-            text = upgradeReasonText(reason, resetsAt),
+            text = stringResource(R.string.support_composer_not_configured),
             style = MaterialTheme.typography.bodyMedium,
             color = PluviaTheme.colors.textMuted,
             modifier = Modifier.padding(bottom = 8.dp),
         )
-        if (upgradeOffered(reason)) {
-            FocusableButton(
-                text = stringResource(R.string.support_see_plans),
-                onClick = onUpgrade,
-                leading = { Icon(Icons.Filled.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
-        }
+        FocusableButton(
+            text = stringResource(R.string.support_setup_configure),
+            onClick = onConfigureServer,
+            leading = { Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) },
+        )
     }
 }
 

@@ -100,6 +100,7 @@ import app.gamenative.ui.component.GameInviteOverlay
 import app.gamenative.service.epic.EpicService
 import app.gamenative.service.gog.GOGService
 import app.gamenative.api.AccountApi
+import app.gamenative.api.AiServerConfig
 import app.gamenative.billing.Membership
 import app.gamenative.billing.PlayBilling
 import app.gamenative.api.DebugReportApi
@@ -109,9 +110,6 @@ import app.gamenative.ui.component.dialog.OptimizeCardHost
 import app.gamenative.ui.component.dialog.ContainerConfigDialog
 import app.gamenative.ui.component.dialog.DebugPreRunDialog
 import app.gamenative.ui.component.dialog.DebugReportDialog
-import app.gamenative.ui.component.dialog.DebugReportSignInBenefits
-import app.gamenative.ui.component.dialog.DebugReportSignInHero
-import app.gamenative.ui.component.dialog.debugReportUsesApp
 import app.gamenative.ui.component.dialog.GameFeedbackDialog
 import app.gamenative.ui.component.dialog.LoadingDialog
 import app.gamenative.ui.component.dialog.MessageDialog
@@ -129,11 +127,11 @@ import app.gamenative.ui.enums.DialogType
 import app.gamenative.ui.enums.Orientation
 import app.gamenative.ui.model.FirstGameFollowUp
 import app.gamenative.ui.model.MainViewModel
-import app.gamenative.ui.screen.DebugPaywallScreen
 import app.gamenative.ui.screen.HomeScreen
 import app.gamenative.ui.screen.PluviaScreen
 import app.gamenative.ui.screen.library.components.MembershipSheet
 import app.gamenative.ui.screen.login.UserLoginScreen
+import app.gamenative.ui.screen.settings.AiServerConfigDialog
 import app.gamenative.ui.screen.settings.SettingsScreen
 import app.gamenative.ui.screen.support.SnackbarActionContent
 import app.gamenative.ui.screen.support.SupportAppliedRun
@@ -356,8 +354,6 @@ internal fun trackMembershipPrompt(event: String, trigger: String) {
     }
 }
 
-private const val SUPPORT_PROMPT_SIGN_IN = "sign_in"
-
 private fun trackAiDebugOffer(event: String, appId: String, trigger: String) {
     if (PrefManager.usageAnalyticsEnabled) {
         PostHog.capture(
@@ -492,7 +488,6 @@ fun PluviaMain(
     var debugReportState by rememberSaveable(stateSaver = DebugReportDialogState.Saver) {
         mutableStateOf(DebugReportDialogState(false))
     }
-    var debugPaywallReason by rememberSaveable { mutableStateOf<String?>(null) }
     var membershipPlansVisible by rememberSaveable { mutableStateOf(false) }
     var membershipSignInVisible by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { Membership.refresh() }
@@ -521,15 +516,14 @@ fun PluviaMain(
         if (accountTier != null) loadedTier = accountTier
         if (before != null && !Membership.isPaidTier(before) && Membership.isPaidTier(accountTier)) planStartPending = true
     }
-    var debugAccountPrompt by rememberSaveable { mutableStateOf<String?>(null) }
+    var aiServerConfigVisible by rememberSaveable { mutableStateOf(false) }
+    var pendingSubmitAfterConfig by remember { mutableStateOf(false) }
     var aiDebugOfferAppId by rememberSaveable { mutableStateOf("") }
     var aiDebugOfferTrigger by rememberSaveable { mutableStateOf("") }
     var debugPreRunVisible by rememberSaveable { mutableStateOf(false) }
     var debugPreRunAppId by rememberSaveable { mutableStateOf("") }
     var debugPreRunOffline by rememberSaveable { mutableStateOf(false) }
     val discordTokenPresent by PrefManager.discordRelayTokenPresent
-    // "Use Discord instead" applies to the report being written; it is reset whenever the dialog opens.
-    var debugReportUseDiscord by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (!PrefManager.discordRelayTokenPresent.value) {
@@ -783,13 +777,7 @@ fun PluviaMain(
                 }
 
                 MainViewModel.MainUiEvent.OnBackPressed -> {
-                    if (debugPaywallReason != null) {
-                        debugPaywallReason = null
-                        debugReportState = debugReportState.copy(
-                            visible = true,
-                            phase = DebugReportDialogState.PHASE_COMPOSE,
-                        )
-                    } else if (debugReportState.visible) {
+                    if (debugReportState.visible) {
                         if (debugReportState.phase != DebugReportDialogState.PHASE_SENDING) {
                             debugReportState = debugReportState.copy(visible = false)
                             SteamService.keepAlive = false
@@ -927,13 +915,9 @@ fun PluviaMain(
                             issueText = withContext(Dispatchers.IO) { SupportAppliedRun.pending(context, event.appId)?.issueText }.orEmpty(),
                             preparing = true,
                         )
-                        scope.launch {
-                            AccountApi.loadSignedInState()
-                            SupportApi.checkAvailability()
-                        }
                         trackAiDebug(
                             "ai_debug_report_shown",
-                            mapOf("discord_linked" to PrefManager.discordRelayTokenPresent.value),
+                            mapOf("server_configured" to AiServerConfig.isConfigured()),
                         )
                     }
                 }
@@ -962,7 +946,6 @@ fun PluviaMain(
                 is MainViewModel.MainUiEvent.ShowAiDebugOffer -> {
                     aiDebugOfferAppId = event.appId
                     aiDebugOfferTrigger = event.trigger
-                    AccountApi.loadSignedInState()
                     trackAiDebugOffer("ai_debug_offer_shown", event.appId, event.trigger)
                     // Asked for from the first-game screen: no crash and no early end is known, so the text names neither.
                     val asked = event.trigger == FirstGameFollowUp.HELP_TRIGGER
@@ -971,12 +954,11 @@ fun PluviaMain(
                         if (asked) R.string.debug_offer_message_asked else R.string.debug_offer_message,
                         offerGame,
                     )
-                    val trialNote = if (Membership.aiTrialOffered()) " " + context.getString(R.string.debug_trial_note) else ""
                     msgDialogState = MessageDialogState(
                         visible = true,
                         type = DialogType.AI_DEBUG_OFFER,
                         title = if (asked) context.getString(R.string.first_game_retry_help, offerGame) else context.getString(R.string.debug_offer_title),
-                        message = offerMessage + trialNote,
+                        message = offerMessage,
                         confirmBtnText = context.getString(R.string.debug_offer_confirm),
                         dismissBtnText = context.getString(R.string.close),
                     )
@@ -1829,7 +1811,7 @@ fun PluviaMain(
                 PrefManager.discordOauthNonce = nonce
                 trackAiDebug(
                     "ai_debug_discord_connect_clicked",
-                    mapOf("surface" to if (debugPaywallReason != null) "paywall" else "report"),
+                    mapOf("surface" to "report"),
                 )
                 CustomTabsIntent.Builder()
                     .setShowTitle(true)
@@ -1867,82 +1849,20 @@ fun PluviaMain(
                 }
             }
 
-            val submitViaDiscord: () -> Unit = submit@{
-                val current = debugReportState
-                if (current.reportDir.isEmpty()) return@submit
-                debugReportState = current.copy(visible = true, phase = DebugReportDialogState.PHASE_SENDING)
-                scope.launch {
-                    val dir = File(current.reportDir)
-                    val header = withContext(Dispatchers.IO) {
-                        if (DebugReportUtils.writeIssueText(dir, current.issueText)) {
-                            DebugReportUtils.readHeader(dir)
-                        } else {
-                            null
-                        }
-                    }
-                    val logFile = DebugReportUtils.logFile(dir)
-                    if (header == null || !logFile.exists()) {
-                        debugReportState = debugReportState.copy(phase = DebugReportDialogState.PHASE_ERROR)
-                        return@launch
-                    }
-                    val perfFile = DebugReportUtils.perfFile(dir)
-                    val logcatFile = DebugReportUtils.logcatFile(dir)
-                    when (val result = DebugReportApi.submit(header, logFile, PrefManager.discordRelayToken, perfFile, logcatFile)) {
-                        is DebugReportApi.SubmitResult.Success -> {
-                            trackAiDebug("ai_debug_report_result", mapOf("result" to "success", "path" to "discord"))
-                            withContext(Dispatchers.IO) {
-                                DebugReportUtils.deleteReport(dir)
-                                SupportAppliedRun.recordReportedRun(context, current.appId, header)
-                            }
-                            debugReportState = debugReportState.copy(
-                                phase = DebugReportDialogState.PHASE_SUCCESS,
-                                threadUrl = result.threadUrl,
-                            )
-                        }
-
-                        is DebugReportApi.SubmitResult.Forbidden -> {
-                            debugReportState = debugReportState.copy(visible = false)
-                            val reason = result.reason.ifEmpty { "no_subscription" }
-                            trackAiDebug(
-                                "ai_debug_report_result",
-                                mapOf("result" to "forbidden", "reason" to reason, "path" to "discord"),
-                            )
-                            if (reason == "not_linked" && !PrefManager.discordRelayTokenPresent.value) {
-                                debugPaywallReason = reason
-                            } else {
-                                membershipPlansVisible = true
-                            }
-                        }
-
-                        is DebugReportApi.SubmitResult.Failure -> {
-                            trackAiDebug(
-                                "ai_debug_report_result",
-                                mapOf("result" to "failure", "reason" to result.message, "path" to "discord"),
-                            )
-                            debugReportState = debugReportState.copy(phase = DebugReportDialogState.PHASE_ERROR)
-                        }
-                    }
-                }
-            }
-
             val submitDebugReport: () -> Unit = submit@{
                 val current = debugReportState
                 if (current.reportDir.isEmpty()) return@submit
-                if (SupportApi.available.value == false) {
-                    submitViaDiscord()
-                    return@submit
-                }
-                if (!PrefManager.gameNativeSignedIn.value) {
-                    debugAccountPrompt = SUPPORT_PROMPT_SIGN_IN
+                if (!AiServerConfig.isConfigured()) {
+                    pendingSubmitAfterConfig = true
+                    aiServerConfigVisible = true
                     return@submit
                 }
                 debugReportState = current.copy(visible = true, phase = DebugReportDialogState.PHASE_SENDING)
                 scope.launch {
                     val outcome = SupportReportSubmitter.submit(context, current)
-                    val composeAgain = { debugReportState = debugReportState.copy(visible = true, phase = DebugReportDialogState.PHASE_COMPOSE) }
                     when (outcome) {
                         is SupportReportSubmitter.Outcome.Sent -> {
-                            trackAiDebug("ai_debug_report_result", mapOf("result" to "success", "path" to "app"))
+                            trackAiDebug("ai_debug_report_result", mapOf("result" to "success", "path" to "byo"))
                             withContext(Dispatchers.IO) {
                                 val dir = File(current.reportDir)
                                 val header = DebugReportUtils.readHeader(dir)
@@ -1954,37 +1874,15 @@ fun PluviaMain(
                             SupportSession.pendingConversationId.value = outcome.conversationId
                             navController.navigate(PluviaScreen.Support.route) { launchSingleTop = true }
                         }
-                        SupportReportSubmitter.Outcome.Unavailable -> {
-                            if (PrefManager.discordRelayTokenPresent.value) submitViaDiscord() else composeAgain()
-                        }
-                        SupportReportSubmitter.Outcome.SignedOut -> {
-                            composeAgain()
-                            debugAccountPrompt = SUPPORT_PROMPT_SIGN_IN
-                        }
-                        is SupportReportSubmitter.Outcome.Forbidden -> {
-                            trackAiDebug(
-                                "ai_debug_report_result",
-                                mapOf("result" to "forbidden", "reason" to outcome.reason, "path" to "app"),
-                            )
-                            composeAgain()
-                            debugAccountPrompt = outcome.reason
-                        }
-                        SupportReportSubmitter.Outcome.PlanPending -> {
-                            composeAgain()
-                            SnackbarManager.show(context.getString(R.string.support_plan_pending))
-                        }
-                        SupportReportSubmitter.Outcome.LimitReached -> {
-                            trackAiDebug(
-                                "ai_debug_report_result",
-                                mapOf("result" to "failure", "reason" to SupportApi.REASON_FAIR_USE, "path" to "app"),
-                            )
-                            composeAgain()
-                            SnackbarManager.show(SupportReportSubmitter.limitReachedText(context))
+                        SupportReportSubmitter.Outcome.NotConfigured -> {
+                            debugReportState = debugReportState.copy(visible = true, phase = DebugReportDialogState.PHASE_COMPOSE)
+                            pendingSubmitAfterConfig = true
+                            aiServerConfigVisible = true
                         }
                         SupportReportSubmitter.Outcome.RateLimited -> {
                             trackAiDebug(
                                 "ai_debug_report_result",
-                                mapOf("result" to "failure", "reason" to SupportApi.REASON_RATE_LIMITED, "path" to "app"),
+                                mapOf("result" to "failure", "reason" to SupportApi.REASON_RATE_LIMITED, "path" to "byo"),
                             )
                             debugReportState = debugReportState.copy(phase = DebugReportDialogState.PHASE_ERROR)
                             SnackbarManager.show(context.getString(R.string.support_problem_rate_limited))
@@ -1992,18 +1890,12 @@ fun PluviaMain(
                         is SupportReportSubmitter.Outcome.Failed -> {
                             trackAiDebug(
                                 "ai_debug_report_result",
-                                mapOf("result" to "failure", "reason" to outcome.reason, "path" to "app"),
+                                mapOf("result" to "failure", "reason" to outcome.reason, "path" to "byo"),
                             )
                             debugReportState = debugReportState.copy(phase = DebugReportDialogState.PHASE_ERROR)
                         }
                     }
                 }
-            }
-
-            LaunchedEffect(debugPreRunVisible) {
-                if (!debugPreRunVisible) return@LaunchedEffect
-                if (AccountApi.loadSignedInState() && AccountApi.account.value == null) AccountApi.fetchAccount()
-                SupportApi.checkAvailability()
             }
 
             DebugPreRunDialog(
@@ -2043,87 +1935,47 @@ fun PluviaMain(
             }
 
             LaunchedEffect(debugReportState.visible) {
-                if (debugReportState.visible) debugReportUseDiscord = false
-            }
-
-            val debugFlowActive = debugReportState.visible || debugPaywallReason != null
-            LaunchedEffect(debugFlowActive) {
-                if (debugFlowActive) {
+                if (debugReportState.visible) {
                     SteamService.keepAlive = true
                 }
             }
 
+            val aiUrlState by PrefManager.aiServerBaseUrlState
+            val aiMockState by PrefManager.aiUseBuiltInMockState
+            val aiServerLabel = remember(aiUrlState, aiMockState) { AiServerConfig.displayLabel() }
+
             DebugReportDialog(
                 state = debugReportState,
-                hasDiscordToken = discordTokenPresent,
-                appChatEnabled = SupportApi.available.value != false,
-                accountSignedIn = PrefManager.gameNativeSignedIn.value,
-                useDiscord = debugReportUseDiscord,
+                serverLabel = aiServerLabel,
                 sendProgress = SupportReportSubmitter.progress.value,
                 onStateChange = { debugReportState = it },
-                onSend = {
-                    val usesApp = debugReportUsesApp(
-                        appChatEnabled = SupportApi.available.value != false,
-                        accountSignedIn = PrefManager.gameNativeSignedIn.value,
-                        hasDiscordToken = discordTokenPresent,
-                        useDiscord = debugReportUseDiscord,
-                    )
-                    if (usesApp) submitDebugReport() else submitViaDiscord()
-                },
+                onSend = submitDebugReport,
                 onShare = shareDebugLog,
-                onConnectDiscord = openDiscordConnect,
-                onSignInForApp = {
-                    debugReportUseDiscord = false
-                    submitDebugReport()
-                },
-                onUseDiscordChange = { debugReportUseDiscord = it },
-                onOpenThread = {
-                    if (debugReportState.threadUrl.isNotEmpty()) {
-                        uriHandler.openUri(debugReportState.threadUrl)
-                    }
+                onConfigureServer = {
+                    pendingSubmitAfterConfig = true
+                    aiServerConfigVisible = true
                 },
                 onDismiss = {
                     debugReportState = debugReportState.copy(visible = false)
                     scope.markAppliedReported(context, debugReportState)
-                    if (debugPaywallReason == null) {
-                        SteamService.keepAlive = false
+                    SteamService.keepAlive = false
+                },
+            )
+
+            AiServerConfigDialog(
+                visible = aiServerConfigVisible,
+                onDismiss = {
+                    aiServerConfigVisible = false
+                    pendingSubmitAfterConfig = false
+                },
+                onSaved = {
+                    val resume = pendingSubmitAfterConfig
+                    pendingSubmitAfterConfig = false
+                    if (resume && debugReportState.visible && debugReportState.reportDir.isNotEmpty() && AiServerConfig.isConfigured()) {
+                        submitDebugReport()
                     }
                 },
             )
-
-            AccountSignInDialog(
-                visible = debugAccountPrompt == SUPPORT_PROMPT_SIGN_IN,
-                hero = { DebugReportSignInHero() },
-                benefits = { DebugReportSignInBenefits() },
-                onSignedIn = {
-                    debugAccountPrompt = null
-                    submitDebugReport()
-                },
-                onDismiss = { debugAccountPrompt = null },
-            )
-
-            SupportUpgradeDialog(
-                visible = debugAccountPrompt != null && debugAccountPrompt != SUPPORT_PROMPT_SIGN_IN,
-                reason = debugAccountPrompt,
-                onPlanChanged = {
-                    debugAccountPrompt = null
-                    submitDebugReport()
-                },
-                onDismiss = { debugAccountPrompt = null },
-                onConnectDiscord = openDiscordConnect,
-            )
-
-            // Discord linked while the plan picker is up: resend the report at once. The create
-            // call carries the relay token, so the server merges the Discord plan into the
-            // account and judges it in the same request; a 403 simply reopens the picker.
-            LaunchedEffect(discordTokenPresent) {
-                val prompt = debugAccountPrompt
-                if (!discordTokenPresent || prompt == null || prompt == SUPPORT_PROMPT_SIGN_IN) return@LaunchedEffect
-                if (!withContext(Dispatchers.IO) { PrefManager.discordMergePending }) return@LaunchedEffect
-                Timber.i("[AiSupport] Discord linked with the plan picker open (reason=%s); resending the report", prompt)
-                debugAccountPrompt = null
-                submitDebugReport()
-            }
 
             // A plan that starts during a game waits for the game to end.
             MembershipSheet(
@@ -2158,36 +2010,8 @@ fun PluviaMain(
             OptimizeCardHost(
                 gameRunning = state.currentScreen == PluviaScreen.XServer,
                 blocked = msgDialogState.visible || gameFeedbackState.visible || debugReportState.visible ||
-                    membershipPlansVisible || membershipSignInVisible || debugAccountPrompt != null,
+                    membershipPlansVisible || membershipSignInVisible || aiServerConfigVisible,
             )
-
-            debugPaywallReason?.let { reason ->
-                Box(modifier = Modifier.zIndex(5f)) {
-                    DebugPaywallScreen(
-                        gameName = debugReportState.gameName,
-                        deviceName = debugReportState.deviceName,
-                        reason = reason,
-                        hasDiscordToken = discordTokenPresent,
-                        onSubscribe = {
-                            trackAiDebug("ai_debug_paywall_subscribe_clicked", mapOf("store" to "plans", "reason" to reason))
-                            debugPaywallReason = null
-                            membershipPlansVisible = true
-                        },
-                        onConnectDiscord = openDiscordConnect,
-                        onRetry = {
-                            debugPaywallReason = null
-                            submitViaDiscord()
-                        },
-                        onDismiss = {
-                            debugPaywallReason = null
-                            debugReportState = debugReportState.copy(
-                                visible = true,
-                                phase = DebugReportDialogState.PHASE_COMPOSE,
-                            )
-                        },
-                    )
-                }
-            }
 
             Box(modifier = Modifier.zIndex(10f)) {
                 BootingSplash(

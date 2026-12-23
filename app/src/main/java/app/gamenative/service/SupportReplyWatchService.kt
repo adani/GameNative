@@ -100,7 +100,7 @@ class SupportReplyWatchService : Service() {
             val deadline = SystemClock.elapsedRealtime() + MAX_WATCH_MS
             var sawWaiting = false
             while (SystemClock.elapsedRealtime() < deadline) {
-                when (val result = SupportApi.getConversation(conversationId)) {
+                when (val result = app.gamenative.ui.screen.support.LocalSupportRepository.pollJobOnce(conversationId)) {
                     is ApiResult.Success -> {
                         val conversation = result.data
                         if (conversation.state == SupportApi.STATE_WAITING) {

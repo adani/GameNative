@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -170,6 +171,14 @@ private fun SettingsScreenContent(
                     iconTint = PluviaTheme.colors.accentPurple,
                 ) {
                     SettingsGroupGameNativeAccount()
+                }
+
+                SettingsSection(
+                    title = stringResource(R.string.settings_ai_server_title),
+                    icon = Icons.Default.SmartToy,
+                    iconTint = PluviaTheme.colors.accentCyan,
+                ) {
+                    SettingsGroupAiServer()
                 }
 
                 // Game launcher accounts section

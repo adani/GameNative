@@ -74,7 +74,7 @@ data class SupportPatch(
                 op.values.all(::isValidRegValue) &&
                 op.values.groupBy { it.name.lowercase() }.none { it.value.size > 1 }
 
-        private fun isValid(op: Op): Boolean {
+        private fun isValid(op: Op, baseUrl: String?): Boolean {
             if (op.isRegistry) return isValidRegistry(op)
             return op.op == OP_REPLACE &&
                 SupportFilesRequest.isSafePath(op.path) &&
@@ -82,10 +82,10 @@ data class SupportPatch(
                 isSha256(op.originalSha256) &&
                 isSha256(op.sha256) &&
                 op.size in 0..SupportFilesRequest.MAX_BYTES &&
-                op.artifactUrl?.startsWith("https://") == true
+                op.artifactUrl?.let { AiServerConfig.isAllowedArtifactUrl(it, baseUrl) } == true
         }
 
-        fun parse(json: JSONObject?): SupportPatch? {
+        fun parse(json: JSONObject?, baseUrl: String? = null): SupportPatch? {
             if (json == null) return null
             if (json.optInt("v", 0) != 1) return null
             val patchsetId = json.cardText("patchsetId")
@@ -98,7 +98,7 @@ data class SupportPatch(
                 val item = array.optJSONObject(i)
                 if (item?.optString("op") == OP_REGMERGE) {
                     val op = parseRegistry(item)
-                    if (!isValid(op)) applicable = false
+                    if (!isValid(op, baseUrl)) applicable = false
                     ops += op
                     continue
                 }
@@ -107,6 +107,14 @@ data class SupportPatch(
                     applicable = false
                     continue
                 }
+                val rawUrl = item.cardText("artifactUrl")
+                val resolvedUrl = rawUrl?.let {
+                    if (baseUrl != null && AiServerConfig.isAllowedArtifactUrl(it, baseUrl)) {
+                        AiServerConfig.resolveEndpoint(it, baseUrl) ?: it
+                    } else {
+                        it
+                    }
+                }
                 val op = Op(
                     path = path,
                     op = item.cardText("op") ?: "",
@@ -114,9 +122,9 @@ data class SupportPatch(
                     sha256 = item.cardText("sha256")?.lowercase() ?: "",
                     size = if (item.has("size") && !item.isNull("size")) item.optLong("size", -1L) else -1L,
                     artifactKey = item.cardText("artifactKey"),
-                    artifactUrl = item.cardText("artifactUrl"),
+                    artifactUrl = resolvedUrl,
                 )
-                if (!isValid(op)) applicable = false
+                if (!isValid(op, baseUrl)) applicable = false
                 ops += op
             }
             if (ops.isEmpty()) return null

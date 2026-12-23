@@ -32,16 +32,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,7 +66,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,17 +77,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.gamenative.PrefManager
 import app.gamenative.R
-import app.gamenative.api.AccountApi
+import app.gamenative.api.AiServerConfig
 import app.gamenative.api.SupportApi
+import app.gamenative.ui.component.NoExtractOutlinedTextField
 import app.gamenative.ui.component.OutcomePill
-import app.gamenative.ui.component.dialog.AccountSignInDialog
 import app.gamenative.ui.component.focusOnNavigationKey
 import app.gamenative.ui.component.focusRing
 import app.gamenative.ui.component.requestFocusAfterLayout
+import app.gamenative.ui.screen.settings.AiServerConfigDialog
 import app.gamenative.ui.theme.PluviaTheme
-import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
 
 @Composable
 fun SupportScreen(
@@ -92,14 +96,13 @@ fun SupportScreen(
     onStartDebugRun: (String) -> Unit,
     viewModel: SupportViewModel = hiltViewModel(),
 ) {
-    val signedIn by PrefManager.gameNativeSignedIn
     val pending by SupportSession.pendingConversationId
-    var signInChecked by remember { mutableStateOf(signedIn) }
+    val configuredUrl by PrefManager.aiServerBaseUrlState
+    val useMock by PrefManager.aiUseBuiltInMockState
+    var showServerConfig by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        AccountApi.loadSignedInState()
-        signInChecked = true
-    }
+    val isConfigured = remember(configuredUrl, useMock) { AiServerConfig.isConfigured() }
+    val serverLabel = remember(configuredUrl, useMock) { AiServerConfig.displayLabel() }
 
     LaunchedEffect(pending) {
         pending?.let {
@@ -108,8 +111,16 @@ fun SupportScreen(
         }
     }
 
+    AiServerConfigDialog(
+        visible = showServerConfig,
+        onDismiss = { showServerConfig = false },
+        onSaved = {
+            viewModel.refreshList()
+            viewModel.refreshConversation()
+        },
+    )
+
     val openId = viewModel.openConversationId
-    // the list focuses this conversation's row again when the chat closes
     var lastOpenedId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(openId) { if (openId != null) lastOpenedId = openId }
     val closeChat = {
@@ -117,7 +128,6 @@ fun SupportScreen(
         viewModel.close()
     }
     BackHandler(enabled = openId != null) { closeChat() }
-    // each state below puts these on its own default element and back button
     val defaultFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
 
@@ -145,26 +155,29 @@ fun SupportScreen(
                     .focusOnNavigationKey(defaultFocus, fallback = backFocus),
             ) {
                 when {
-                    !signInChecked -> {
-                        SupportHeader(
-                            title = stringResource(R.string.support_title),
-                            subtitle = null,
-                            onBack = onBack,
-                            backFocus = backFocus,
-                        )
-                        CenteredProgress()
-                    }
-                    !signedIn -> SupportSignedOut(onBack = onBack, signInFocus = defaultFocus, backFocus = backFocus)
                     openId != null -> SupportChat(
                         viewModel = viewModel,
                         onBack = closeChat,
                         onStartDebugRun = onStartDebugRun,
+                        onOpenServerConfig = { showServerConfig = true },
                         lastFocus = defaultFocus,
+                        backFocus = backFocus,
+                    )
+                    !isConfigured && viewModel.list.loaded && viewModel.list.conversations.isEmpty() -> SupportSetupNeeded(
+                        onBack = onBack,
+                        onConfigure = { showServerConfig = true },
+                        onUseMock = {
+                            PrefManager.aiUseBuiltInMock = true
+                            viewModel.refreshList()
+                        },
+                        primaryFocus = defaultFocus,
                         backFocus = backFocus,
                     )
                     else -> SupportList(
                         viewModel = viewModel,
+                        serverLabel = serverLabel,
                         onBack = onBack,
+                        onOpenServerConfig = { showServerConfig = true },
                         returnToId = lastOpenedId,
                         firstFocus = defaultFocus,
                         backFocus = backFocus,
@@ -283,6 +296,7 @@ internal fun problemText(problem: SupportViewModel.Problem): String =
             SupportViewModel.Problem.NO_LOGS -> R.string.support_problem_no_logs
             SupportViewModel.Problem.LOCKED -> R.string.support_problem_locked
             SupportViewModel.Problem.ALREADY_ANSWERED -> R.string.support_problem_already_answered
+            SupportViewModel.Problem.NOT_CONFIGURED -> R.string.support_problem_not_configured
         },
     )
 
@@ -366,40 +380,34 @@ private fun CenteredMessage(
 }
 
 @Composable
-private fun SupportSignedOut(onBack: () -> Unit, signInFocus: FocusRequester, backFocus: FocusRequester) {
-    var showSignIn by rememberSaveable { mutableStateOf(false) }
-    val uriHandler = LocalUriHandler.current
-
-    AccountSignInDialog(
-        visible = showSignIn,
-        onSignedIn = { showSignIn = false },
-        onDismiss = { showSignIn = false },
-    )
-
-    LaunchedEffect(Unit) { signInFocus.requestFocusAfterLayout() }
+private fun SupportSetupNeeded(
+    onBack: () -> Unit,
+    onConfigure: () -> Unit,
+    onUseMock: () -> Unit,
+    primaryFocus: FocusRequester,
+    backFocus: FocusRequester,
+) {
+    LaunchedEffect(Unit) { primaryFocus.requestFocusAfterLayout() }
 
     SupportHeader(title = stringResource(R.string.support_title), subtitle = null, onBack = onBack, backFocus = backFocus)
     CenteredMessage(
-        icon = Icons.Filled.SupportAgent,
-        title = stringResource(R.string.support_signed_out_title),
-        body = stringResource(R.string.support_signed_out_body),
+        icon = Icons.Filled.SmartToy,
+        title = stringResource(R.string.support_setup_title),
+        body = stringResource(R.string.support_setup_body),
     ) {
         FocusableButton(
-            text = stringResource(R.string.gamenative_account_sign_in),
-            onClick = { showSignIn = true },
-            modifier = Modifier.focusRequester(signInFocus),
+            text = stringResource(R.string.support_setup_configure),
+            onClick = onConfigure,
+            modifier = Modifier.focusRequester(primaryFocus),
         )
         Spacer(modifier = Modifier.height(12.dp))
-        val discordInteraction = remember { MutableInteractionSource() }
+        val mockInteraction = remember { MutableInteractionSource() }
         TextButton(
-            onClick = { uriHandler.openUri("https://discord.gg/2hKv4VfZfE") },
-            interactionSource = discordInteraction,
-            modifier = Modifier.focusRing(discordInteraction, RoundedCornerShape(12.dp), width = 2.dp),
+            onClick = onUseMock,
+            interactionSource = mockInteraction,
+            modifier = Modifier.focusRing(mockInteraction, RoundedCornerShape(12.dp), width = 2.dp),
         ) {
-            Text(
-                text = stringResource(R.string.debug_report_use_discord_no_account),
-                textAlign = TextAlign.Center,
-            )
+            Text(text = stringResource(R.string.support_setup_use_mock), textAlign = TextAlign.Center)
         }
     }
 }
@@ -407,7 +415,9 @@ private fun SupportSignedOut(onBack: () -> Unit, signInFocus: FocusRequester, ba
 @Composable
 private fun SupportList(
     viewModel: SupportViewModel,
+    serverLabel: String?,
     onBack: () -> Unit,
+    onOpenServerConfig: () -> Unit,
     returnToId: String?,
     firstFocus: FocusRequester,
     backFocus: FocusRequester,
@@ -415,6 +425,8 @@ private fun SupportList(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state = viewModel.list
     var focused by remember { mutableStateOf(false) }
+    var showNewChat by rememberSaveable { mutableStateOf(false) }
+    var newChatTitle by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) { viewModel.refreshList() }
 
@@ -431,6 +443,39 @@ private fun SupportList(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    if (showNewChat) {
+        AlertDialog(
+            onDismissRequest = { showNewChat = false },
+            title = { Text(stringResource(R.string.support_new_chat_title)) },
+            text = {
+                NoExtractOutlinedTextField(
+                    value = newChatTitle,
+                    onValueChange = { newChatTitle = it },
+                    placeholder = { Text(stringResource(R.string.support_new_chat_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val title = newChatTitle
+                        newChatTitle = ""
+                        showNewChat = false
+                        viewModel.createNewChat(title)
+                    },
+                ) {
+                    Text(stringResource(R.string.support_new_chat))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewChat = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     val hasItems = state.conversations.isNotEmpty()
     val listState = rememberLazyListState()
     val focusRowId = state.conversations.firstOrNull { it.id == returnToId }?.id ?: state.conversations.firstOrNull()?.id
@@ -439,7 +484,6 @@ private fun SupportList(
         if (state.loaded || state.problem != null) {
             focused = true
             val row = state.conversations.indexOfFirst { it.id == focusRowId }
-            // the row has to be composed to take focus
             if (state.loaded && row > 0) listState.scrollToItem(row + if (state.problem != null) 1 else 0)
             if (hasItems || state.problem != null) firstFocus.requestFocusAfterLayout() else backFocus.requestFocusAfterLayout()
         }
@@ -447,10 +491,26 @@ private fun SupportList(
 
     SupportHeader(
         title = stringResource(R.string.support_title),
-        subtitle = stringResource(R.string.support_subtitle),
+        subtitle = serverLabel ?: stringResource(R.string.support_subtitle),
         onBack = onBack,
         backFocus = backFocus,
     ) {
+        val newInteraction = remember { MutableInteractionSource() }
+        IconButton(
+            onClick = { showNewChat = true },
+            interactionSource = newInteraction,
+            modifier = Modifier.focusRing(newInteraction, CircleShape, width = 2.dp),
+        ) {
+            Icon(imageVector = Icons.Filled.AddComment, contentDescription = stringResource(R.string.support_new_chat))
+        }
+        val settingsInteraction = remember { MutableInteractionSource() }
+        IconButton(
+            onClick = onOpenServerConfig,
+            interactionSource = settingsInteraction,
+            modifier = Modifier.focusRing(settingsInteraction, CircleShape, width = 2.dp),
+        ) {
+            Icon(imageVector = Icons.Filled.Settings, contentDescription = stringResource(R.string.settings_ai_server_title))
+        }
         val interaction = remember { MutableInteractionSource() }
         IconButton(
             onClick = { viewModel.refreshList() },
@@ -468,27 +528,25 @@ private fun SupportList(
             title = stringResource(R.string.support_title),
             body = problemText(state.problem),
         ) {
-            if (state.problem != SupportViewModel.Problem.UNAVAILABLE) {
-                FocusableButton(
-                    text = stringResource(R.string.debug_report_retry),
-                    onClick = { viewModel.refreshList() },
-                    enabled = !state.loading,
-                    modifier = Modifier.focusRequester(firstFocus),
-                )
-            } else {
-                FocusableButton(
-                    text = stringResource(R.string.back),
-                    onClick = onBack,
-                    modifier = Modifier.focusRequester(firstFocus),
-                )
-            }
+            FocusableButton(
+                text = stringResource(R.string.debug_report_retry),
+                onClick = { viewModel.refreshList() },
+                enabled = !state.loading,
+                modifier = Modifier.focusRequester(firstFocus),
+            )
         }
         !state.loaded -> CenteredProgress()
         !hasItems -> CenteredMessage(
             icon = Icons.Filled.Forum,
             title = stringResource(R.string.support_empty_title),
             body = stringResource(R.string.support_empty_body),
-        )
+        ) {
+            FocusableButton(
+                text = stringResource(R.string.support_new_chat),
+                onClick = { showNewChat = true },
+                modifier = Modifier.focusRequester(firstFocus),
+            )
+        }
         else -> LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),

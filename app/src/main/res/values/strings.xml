@@ -1388,12 +1388,12 @@
     <string name="gamenative_sign_in_success">You are signed in to GameNative.</string>
     <string name="gamenative_sign_in_no_browser">No browser was found to open the sign-in page. Scan the code with another device instead.</string>
     <string name="support_title">AI Help</string>
-    <string name="support_subtitle">Your conversations with GameNative AI support</string>
+    <string name="support_subtitle">Local AI Help via your configured AI server</string>
     <string name="support_refresh">Refresh</string>
     <string name="support_signed_out_title">Get help with your games</string>
     <string name="support_signed_out_body">Sign in to your GameNative account to see your support conversations and talk with our AI about problems with your games.</string>
     <string name="support_empty_title">No conversations yet</string>
-    <string name="support_empty_body">To start one, choose “Get AI help” on a game in your library. Play until the problem happens, close the game, and then describe what went wrong.</string>
+    <string name="support_empty_body">Choose “Get AI help” on a game in your library to capture debug logs, or start a new chat using the button above.</string>
     <string name="support_state_waiting">Waiting for a reply</string>
     <string name="support_state_answered">Answered</string>
     <string name="support_state_solved">Solved</string>
@@ -3791,4 +3791,40 @@
     <string name="first_game_more_body">Other games in your library that also run well on this device: %1$d</string>
     <string name="first_game_more_show">Show them</string>
     <string name="first_game_more_dismiss">Not now</string>
+
+    <!-- BYO AI Help Server -->
+    <string name="settings_ai_server_title">AI Help Server</string>
+    <string name="settings_ai_server_url_title">Server base URL</string>
+    <string name="settings_ai_server_url_not_set">Not configured. Tap to enter your server URL.</string>
+    <string name="settings_ai_server_url_placeholder">https://ai.example.com or http://10.0.2.2:8787</string>
+    <string name="settings_ai_server_url_invalid">Enter a valid http:// or https:// base URL without query or fragment.</string>
+    <string name="settings_ai_server_api_key_title">API key (optional)</string>
+    <string name="settings_ai_server_api_key_hint">Sent as Bearer token only to this server</string>
+    <string name="settings_ai_server_mock_title">Built-in mock agent</string>
+    <string name="settings_ai_server_mock_subtitle">Simulate cloud AI replies offline on this device for development.</string>
+    <string name="settings_ai_server_test_title">Test connection</string>
+    <string name="settings_ai_server_test_subtitle">Verify GET /v1/health on the configured server.</string>
+    <string name="settings_ai_server_test_ok">Connected: %1$s</string>
+    <string name="settings_ai_server_test_failed">Connection failed: %1$s</string>
+    <string name="settings_ai_server_clear_chats_title">Clear local AI conversations</string>
+    <string name="settings_ai_server_clear_chats_subtitle">Delete all locally stored AI Help chats on this device.</string>
+    <string name="settings_ai_server_clear_chats_confirm">Delete all locally stored AI Help conversations? This cannot be undone.</string>
+    <string name="settings_ai_server_emulator_preset">Use emulator URL (10.0.2.2:8787)</string>
+    <string name="settings_ai_server_configure_dialog_title">Configure AI Help Server</string>
+    <string name="settings_ai_server_save">Save</string>
+    <string name="support_setup_title">Set up your AI server</string>
+    <string name="support_setup_body">AI Help runs locally on this device with no account or subscription required. Enter your own cloud agent server URL, or try the built-in mock agent for development.</string>
+    <string name="support_setup_configure">Configure AI Server</string>
+    <string name="support_setup_use_mock">Try built-in mock agent</string>
+    <string name="support_problem_not_configured">No AI server is configured yet. Open AI Help Server settings to set a base URL or enable the built-in mock agent.</string>
+    <string name="support_composer_not_configured">Configure an AI server to send messages.</string>
+    <string name="support_new_chat">New chat</string>
+    <string name="support_new_chat_title">Start a new AI Help chat</string>
+    <string name="support_new_chat_hint">Topic or game name</string>
+    <string name="support_delete_conversation">Delete conversation</string>
+    <string name="support_delete_conversation_confirm">Delete this conversation from this device?</string>
+    <string name="debug_prerun_message_byo">Runs the game with debug logging. When you quit, the report and logs are handed off to your configured AI server (no account or subscription needed). Play until the problem happens.</string>
+    <string name="debug_report_server_target">Sending to: %1$s</string>
+    <string name="debug_report_server_not_configured">No AI server configured. Configure a server URL or enable the built-in mock agent to send this report.</string>
+    <string name="debug_report_configure_server">Configure AI Server</string>
 </resources>

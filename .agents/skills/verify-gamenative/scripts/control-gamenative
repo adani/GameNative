@@ -1,0 +1,904 @@
+#!/usr/bin/env bash
+# Verification harness for GameNative (Android app + local BYO AI mock server).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+LAYOUT_QUERY="$SCRIPT_DIR/layout-query.py"
+
+APP_ID="app.gamenative"
+LAUNCHER_ACTIVITY="app.gamenative/.MainActivityAliasDefault"
+MAIN_ACTIVITY_CLASS="app.gamenative/.MainActivity"
+REQUIRED_NDK="27.3.13750724"
+REQUIRED_CMAKE="3.22.1"
+DEFAULT_VARIANT="modern"
+AI_SYSPROP="debug.gamenative.ai_server_url"
+
+RUN_ID="${GAMENATIVE_VERIFY_RUN_ID:-default}"
+STATE_DIR="${GAMENATIVE_VERIFY_STATE_DIR:-/tmp/gamenative-verify-${RUN_ID}}"
+EVIDENCE_DIR="${GAMENATIVE_VERIFY_EVIDENCE_DIR:-/tmp/gamenative-verify-evidence/${RUN_ID}}"
+
+# Include ~/.local/bin so user-installed `android` CLI is found even in non-login shells.
+if [ -d "$HOME/.local/bin" ] && [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
+    export PATH="$HOME/.local/bin:$PATH"
+fi
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+ensure_state_dir() {
+    mkdir -p "$STATE_DIR"
+}
+
+find_aapt2() {
+    if command -v aapt2 >/dev/null 2>&1; then
+        command -v aapt2
+        return 0
+    fi
+    local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+    if [ -n "$sdk" ] && [ -d "$sdk/build-tools" ]; then
+        local latest
+        latest="$(find "$sdk/build-tools" -maxdepth 2 -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+        if [ -n "$latest" ]; then
+            echo "$latest"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+apk_path_for_variant() {
+    local variant="${1:-$DEFAULT_VARIANT}"
+    echo "$REPO_ROOT/app/build/outputs/apk/${variant}/debug/app-${variant}-debug.apk"
+}
+
+gradle_task_for_variant() {
+    local variant="${1:-$DEFAULT_VARIANT}"
+    case "$variant" in
+        modern) echo ":app:assembleModernDebug" ;;
+        legacy) echo ":app:assembleLegacyDebug" ;;
+        modernXr) echo ":app:assembleModernXrDebug" ;;
+        legacyXr) echo ":app:assembleLegacyXrDebug" ;;
+        *) die "unsupported variant '$variant' (expected modern, legacy, modernXr, or legacyXr)" ;;
+    esac
+}
+
+list_adb_devices() {
+    command -v adb >/dev/null 2>&1 || return 0
+    adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}'
+}
+
+resolve_device() {
+    local requested="${1:-${GAMENATIVE_VERIFY_DEVICE:-}}"
+    if [ -n "$requested" ]; then
+        echo "$requested"
+        return 0
+    fi
+    if [ -f "$STATE_DIR/emulator.serial" ]; then
+        local started_serial
+        started_serial="$(cat "$STATE_DIR/emulator.serial")"
+        if list_adb_devices | grep -Fxq "$started_serial"; then
+            echo "$started_serial"
+            return 0
+        fi
+    fi
+    local devices=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && devices+=("$line")
+    done < <(list_adb_devices)
+    if [ "${#devices[@]}" -eq 0 ]; then
+        die "no online Android device or emulator found (connect a device, pass --device <serial>, or start an AVD with 'launch --avd <name>')"
+    elif [ "${#devices[@]}" -gt 1 ]; then
+        die "multiple devices attached (${devices[*]}); pass --device <serial> or set GAMENATIVE_VERIFY_DEVICE to avoid driving the wrong device"
+    fi
+    echo "${devices[0]}"
+}
+
+dump_layout_json() {
+    local serial="$1"
+    if command -v android >/dev/null 2>&1; then
+        local out
+        if out="$(android --no-metrics layout --device "$serial" --flat --pretty 2>/dev/null)" && [ -n "$out" ]; then
+            printf '%s\n' "$out" | python3 "$LAYOUT_QUERY" --normalize
+            return 0
+        fi
+    fi
+    local xml
+    xml="$(adb -s "$serial" exec-out uiautomator dump /dev/tty 2>/dev/null || true)"
+    if [ -z "$xml" ] || [[ "$xml" != *"<hierarchy"* ]]; then
+        adb -s "$serial" shell uiautomator dump /sdcard/window_dump.xml >/dev/null
+        xml="$(adb -s "$serial" exec-out cat /sdcard/window_dump.xml)"
+        adb -s "$serial" shell rm -f /sdcard/window_dump.xml >/dev/null || true
+    fi
+    printf '%s\n' "$xml" | python3 "$LAYOUT_QUERY" --normalize
+}
+
+escape_adb_text() {
+    python3 - "$1" <<'PY'
+import sys
+s = sys.argv[1]
+out = []
+for ch in s:
+    if ch == ' ':
+        out.append('%s')
+    elif ch in '&|;<>$()`\\"\'!*?~#':
+        out.append('\\' + ch)
+    else:
+        out.append(ch)
+print(''.join(out), end='')
+PY
+}
+
+cmd_doctor() {
+    local device=""
+    local variant="$DEFAULT_VARIANT"
+    local apk=""
+    local require_device=0
+    local failures=0
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --variant) variant="$2"; shift 2 ;;
+            --apk) apk="$2"; shift 2 ;;
+            --require-device) require_device=1; shift ;;
+            *) die "unknown doctor flag: $1" ;;
+        esac
+    done
+
+    [ -n "$apk" ] || apk="$(apk_path_for_variant "$variant")"
+
+    echo "=== GameNative Verification Doctor ==="
+    echo "run_id:        $RUN_ID"
+    echo "repo_root:     $REPO_ROOT"
+    echo "git_head:      $(git -C "$REPO_ROOT" rev-parse --short HEAD) ($(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD))"
+    echo "state_dir:     $STATE_DIR"
+    echo "evidence_dir:  $EVIDENCE_DIR"
+    echo "variant:       $variant"
+
+    # Submodules required for Gradle build
+    for sub in iq80-leveldb/upstream snappy-java/upstream; do
+        if [ -d "$REPO_ROOT/$sub/.git" ] || [ -f "$REPO_ROOT/$sub/.git" ]; then
+            echo "submodule[$sub]: OK"
+        else
+            echo "submodule[$sub]: MISSING (run: git submodule update --init --recursive iq80-leveldb/upstream snappy-java/upstream)"
+            failures=$((failures + 1))
+        fi
+    done
+
+    # Java
+    if command -v java >/dev/null 2>&1; then
+        echo "java:          $(java -version 2>&1 | head -n 1)"
+    else
+        echo "java:          MISSING"
+        failures=$((failures + 1))
+    fi
+
+    # Android SDK / NDK / CMake / CLIs
+    local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+    if [ -n "$sdk" ] && [ -d "$sdk" ]; then
+        echo "android_sdk:   $sdk"
+        if [ -d "$sdk/ndk/$REQUIRED_NDK" ]; then
+            echo "ndk:           $REQUIRED_NDK (OK)"
+        else
+            echo "ndk:           MISSING $REQUIRED_NDK (run: sdkmanager 'ndk;$REQUIRED_NDK')"
+        fi
+        if [ -d "$sdk/cmake/$REQUIRED_CMAKE" ]; then
+            echo "cmake:         $REQUIRED_CMAKE (OK)"
+        else
+            echo "cmake:         MISSING $REQUIRED_CMAKE (run: sdkmanager 'cmake;$REQUIRED_CMAKE')"
+        fi
+    else
+        echo "android_sdk:   MISSING (set ANDROID_HOME)"
+        failures=$((failures + 1))
+    fi
+
+    if command -v android >/dev/null 2>&1; then
+        echo "android_cli:   $(command -v android) ($(android --no-metrics --version 2>/dev/null | head -n 1 || echo installed))"
+    else
+        echo "android_cli:   NOT INSTALLED (fallback to adb + uiautomator; see android-cli skill to install)"
+    fi
+
+    if command -v adb >/dev/null 2>&1; then
+        echo "adb:           $(command -v adb)"
+    else
+        echo "adb:           MISSING"
+        failures=$((failures + 1))
+    fi
+
+    local aapt2=""
+    if aapt2="$(find_aapt2)"; then
+        echo "aapt2:         $aapt2"
+    else
+        echo "aapt2:         MISSING"
+    fi
+
+    if [ -e /dev/kvm ]; then
+        echo "kvm:           AVAILABLE (/dev/kvm)"
+    else
+        echo "kvm:           UNAVAILABLE (no /dev/kvm; hardware-accelerated Android Emulator cannot run on this host)"
+    fi
+
+    if [ -f "$REPO_ROOT/local.properties" ]; then
+        echo "local_props:   PRESENT ($REPO_ROOT/local.properties)"
+    else
+        echo "local_props:   ABSENT (secrets-gradle-plugin requires it; 'control-gamenative build' scaffolds a temporary copy and 'cleanup' removes it)"
+    fi
+
+    # APK inspection
+    if [ -f "$apk" ]; then
+        echo "apk:           $apk ($(du -h "$apk" | awk '{print $1}'))"
+        if [ -n "$aapt2" ]; then
+            local badging
+            badging="$("$aapt2" dump badging "$apk" 2>/dev/null || true)"
+            local pkg_line act_line dbg_line abi_line
+            pkg_line="$(printf '%s\n' "$badging" | grep -m1 '^package:' || true)"
+            act_line="$(printf '%s\n' "$badging" | grep -m1 '^launchable-activity:' || true)"
+            if [ -z "$act_line" ]; then
+                local manifest_xml
+                manifest_xml="$("$aapt2" dump xmltree --file AndroidManifest.xml "$apk" 2>/dev/null || true)"
+                if [[ "$manifest_xml" == *"MainActivityAliasDefault"* ]]; then
+                    act_line="activity-alias: $LAUNCHER_ACTIVITY -> $MAIN_ACTIVITY_CLASS"
+                fi
+            fi
+            dbg_line="$(printf '%s\n' "$badging" | grep -m1 '^application-debuggable' || true)"
+            abi_line="$(printf '%s\n' "$badging" | grep -m1 '^native-code:' || true)"
+            echo "apk_package:   ${pkg_line:-unknown}"
+            echo "apk_launcher:  ${act_line:-unknown}"
+            echo "apk_debug:     ${dbg_line:-not-debuggable}"
+            echo "apk_abis:      ${abi_line:-unknown}"
+        fi
+    else
+        echo "apk:           NOT BUILT ($apk)"
+    fi
+
+    # Local AI mock server tracked by this run
+    if [ -f "$STATE_DIR/mock-server.pid" ]; then
+        local mpid mport
+        mpid="$(cat "$STATE_DIR/mock-server.pid")"
+        mport="$(cat "$STATE_DIR/mock-server.port" 2>/dev/null || echo 8787)"
+        if kill -0 "$mpid" 2>/dev/null; then
+            local health
+            health="$(curl -fsS "http://127.0.0.1:${mport}/v1/health" 2>/dev/null || echo "UNREACHABLE")"
+            echo "mock_server:   RUNNING (pid=$mpid port=$mport health=$health)"
+        else
+            echo "mock_server:   STALE PID ($mpid)"
+        fi
+    else
+        echo "mock_server:   not started by this run"
+    fi
+
+    # Connected devices
+    local devices=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && devices+=("$line")
+    done < <(list_adb_devices)
+    echo "adb_devices:   ${#devices[@]} (${devices[*]:-none})"
+
+    local target_serial="$device"
+    if [ -z "$target_serial" ] && [ "${#devices[@]}" -eq 1 ]; then
+        target_serial="${devices[0]}"
+    elif [ -z "$target_serial" ] && [ -f "$STATE_DIR/emulator.serial" ]; then
+        target_serial="$(cat "$STATE_DIR/emulator.serial")"
+    fi
+
+    if [ -n "$target_serial" ]; then
+        if list_adb_devices | grep -Fxq "$target_serial"; then
+            local abi api model installed_ver resumed sysprop_url
+            abi="$(adb -s "$target_serial" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')"
+            api="$(adb -s "$target_serial" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')"
+            model="$(adb -s "$target_serial" shell getprop ro.product.model 2>/dev/null | tr -d '\r')"
+            echo "device:        $target_serial (model=$model api=$api abi=$abi)"
+            installed_ver="$(adb -s "$target_serial" shell dumpsys package "$APP_ID" 2>/dev/null | grep -m1 'versionName=' | tr -d '\r' | xargs || true)"
+            if [ -n "$installed_ver" ]; then
+                echo "app_installed: YES ($installed_ver)"
+            else
+                echo "app_installed: NO"
+            fi
+            resumed="$(adb -s "$target_serial" shell dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | head -n 1 | tr -d '\r' | xargs || true)"
+            echo "foreground:    ${resumed:-unknown}"
+            sysprop_url="$(adb -s "$target_serial" shell getprop "$AI_SYSPROP" 2>/dev/null | tr -d '\r')"
+            echo "ai_sysprop:    ${sysprop_url:-<unset>}"
+        else
+            echo "device:        $target_serial OFFLINE"
+            failures=$((failures + 1))
+        fi
+    elif [ "$require_device" -eq 1 ]; then
+        echo "device:        NONE CONNECTED (--require-device set)"
+        failures=$((failures + 1))
+    fi
+
+    if [ "$failures" -gt 0 ]; then
+        echo "doctor_status: FAIL ($failures issue(s))"
+        return 1
+    fi
+    echo "doctor_status: OK"
+}
+
+cmd_build() {
+    local variant="$DEFAULT_VARIANT"
+    local use_mirror=0
+    local extra_args=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --variant) variant="$2"; shift 2 ;;
+            --google-maven-mirror) use_mirror=1; shift ;;
+            --) shift; extra_args+=("$@"); break ;;
+            *) extra_args+=("$1"); shift ;;
+        esac
+    done
+
+    for sub in iq80-leveldb/upstream snappy-java/upstream; do
+        if [ ! -e "$REPO_ROOT/$sub/.git" ]; then
+            die "submodule $sub not initialized; run: git submodule update --init --recursive iq80-leveldb/upstream snappy-java/upstream"
+        fi
+    done
+
+    ensure_state_dir
+    if [ ! -f "$REPO_ROOT/local.properties" ]; then
+        local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+        {
+            echo "# Verification scaffolding created by control-gamenative build (removed by cleanup)"
+            [ -n "$sdk" ] && echo "sdk.dir=$sdk"
+            echo "POSTHOG_API_KEY=dummy"
+            echo "POSTHOG_HOST=https://us.i.posthog.com"
+        } >"$REPO_ROOT/local.properties"
+        touch "$STATE_DIR/created.local.properties"
+        echo "Scaffolded temporary verification $REPO_ROOT/local.properties (will be removed on cleanup)"
+    fi
+
+    local init_args=()
+    if [ "$use_mirror" -eq 1 ]; then
+        cat <<'EOF' >"$STATE_DIR/maven-mirror.init.gradle"
+beforeSettings { settings ->
+    [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+        repos.all { repo ->
+            if (repo instanceof MavenArtifactRepository) {
+                def url = repo.url.toString()
+                if (url.startsWith("https://repo.maven.apache.org/maven2") || url.startsWith("https://repo1.maven.org/maven2")) {
+                    repo.url = settings.uri("https://maven-central.storage-download.googleapis.com/maven2")
+                }
+            }
+        }
+    }
+    settings.pluginManagement.repositories.maven {
+        url = settings.uri("https://maven-central.storage-download.googleapis.com/maven2")
+    }
+}
+EOF
+        init_args+=(--init-script "$STATE_DIR/maven-mirror.init.gradle")
+    fi
+
+    local task apk
+    task="$(gradle_task_for_variant "$variant")"
+    apk="$(apk_path_for_variant "$variant")"
+
+    echo "Building $task..."
+    (cd "$REPO_ROOT" && ./gradlew "$task" --no-daemon "${init_args[@]}" "${extra_args[@]}")
+    [ -f "$apk" ] || die "build succeeded but APK not found at $apk"
+    echo "Built APK: $apk"
+    local aapt2=""
+    if aapt2="$(find_aapt2)"; then
+        "$aapt2" dump badging "$apk" | grep -E '^(package:|launchable-activity:|application-debuggable|native-code:)' || true
+    fi
+}
+
+cmd_launch() {
+    local device=""
+    local avd=""
+    local variant="$DEFAULT_VARIANT"
+    local apk=""
+    local clear_data=1
+    local grant_perms=1
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --avd) avd="$2"; shift 2 ;;
+            --variant) variant="$2"; shift 2 ;;
+            --apk) apk="$2"; shift 2 ;;
+            --no-clear) clear_data=0; shift ;;
+            --keep-permission-prompt) grant_perms=0; shift ;;
+            *) die "unknown launch flag: $1" ;;
+        esac
+    done
+
+    [ -n "$apk" ] || apk="$(apk_path_for_variant "$variant")"
+    [ -f "$apk" ] || die "APK not found at $apk (run: $0 build --variant $variant)"
+    ensure_state_dir
+
+    if [ -n "$avd" ] && [ -z "$device" ]; then
+        [ -e /dev/kvm ] || die "cannot start emulator AVD '$avd': /dev/kvm is not available on this host"
+        local before_devices after_devices started_serial=""
+        before_devices="$(list_adb_devices)"
+        if command -v android >/dev/null 2>&1; then
+            echo "Starting AVD '$avd' via android emulator start..."
+            android --no-metrics emulator start "$avd"
+        else
+            local emu="${ANDROID_HOME:-}/emulator/emulator"
+            [ -x "$emu" ] || die "neither 'android' CLI nor $emu found"
+            echo "Starting AVD '$avd' via $emu..."
+            nohup "$emu" -avd "$avd" -no-snapshot-save -no-audio -no-boot-anim >"$STATE_DIR/emulator.log" 2>&1 &
+            echo "$!" >"$STATE_DIR/emulator.pid"
+        fi
+        # Wait for new emulator serial to appear and finish booting
+        local i
+        for i in $(seq 1 90); do
+            after_devices="$(list_adb_devices)"
+            started_serial="$(comm -13 <(printf '%s\n' "$before_devices" | sort) <(printf '%s\n' "$after_devices" | sort) | head -n 1 || true)"
+            if [ -n "$started_serial" ]; then
+                local boot_done
+                boot_done="$(adb -s "$started_serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+                if [ "$boot_done" = "1" ]; then
+                    break
+                fi
+            fi
+            sleep 2
+        done
+        [ -n "$started_serial" ] || die "AVD '$avd' did not come online in time"
+        echo "$started_serial" >"$STATE_DIR/emulator.serial"
+        echo "$avd" >"$STATE_DIR/emulator.avd"
+        device="$started_serial"
+    fi
+
+    local serial
+    serial="$(resolve_device "$device")"
+    echo "$serial" >"$STATE_DIR/device.serial"
+
+    echo "Installing $apk onto $serial..."
+    if command -v android >/dev/null 2>&1; then
+        android --no-metrics install --device "$serial" --apks "$apk" --install-options="-r -t"
+    else
+        adb -s "$serial" install -r -t "$apk"
+    fi
+    touch "$STATE_DIR/app.launched"
+
+    if [ "$clear_data" -eq 1 ]; then
+        echo "Clearing $APP_ID data for clean baseline..."
+        adb -s "$serial" shell pm clear "$APP_ID" >/dev/null
+    fi
+
+    if [ "$grant_perms" -eq 1 ]; then
+        local api
+        api="$(adb -s "$serial" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')"
+        if [ -n "$api" ] && [ "$api" -ge 33 ] 2>/dev/null; then
+            adb -s "$serial" shell pm grant "$APP_ID" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+        fi
+    fi
+
+    echo "Launching $LAUNCHER_ACTIVITY on $serial..."
+    adb -s "$serial" shell am start -W -n "$LAUNCHER_ACTIVITY"
+
+    # Readiness check: resumed activity is MainActivity AND UI tree renders real content
+    local ready=0
+    for _ in $(seq 1 20); do
+        local resumed
+        resumed="$(adb -s "$serial" shell dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' || true)"
+        if [[ "$resumed" == *"$MAIN_ACTIVITY_CLASS"* ]] || [[ "$resumed" == *"$APP_ID"* ]]; then
+            local layout
+            layout="$(dump_layout_json "$serial" 2>/dev/null || true)"
+            if [[ "$layout" == *"Skip login"* ]] || [[ "$layout" == *"Options"* ]] || [[ "$layout" == *"Menu"* ]]; then
+                ready=1
+                break
+            fi
+        fi
+        sleep 1
+    done
+
+    [ "$ready" -eq 1 ] || die "app started but did not reach a ready GameNative screen (Skip login / Library) within 20s"
+    echo "Ready: $APP_ID is foregrounded and interactive on $serial"
+}
+
+cmd_mock_server() {
+    local action="${1:-}"
+    shift || true
+    case "$action" in
+        start)
+            local port=8787
+            local mode="sync"
+            local scenario="auto"
+            local api_key=""
+            local reverse_device=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --port) port="$2"; shift 2 ;;
+                    --mode) mode="$2"; shift 2 ;;
+                    --scenario) scenario="$2"; shift 2 ;;
+                    --api-key) api_key="$2"; shift 2 ;;
+                    --reverse-device) reverse_device="$2"; shift 2 ;;
+                    *) die "unknown mock-server start flag: $1" ;;
+                esac
+            done
+            ensure_state_dir
+            if [ -f "$STATE_DIR/mock-server.pid" ]; then
+                local existing_pid
+                existing_pid="$(cat "$STATE_DIR/mock-server.pid")"
+                if kill -0 "$existing_pid" 2>/dev/null; then
+                    die "mock-server already running for run '$RUN_ID' (pid=$existing_pid); stop it first"
+                fi
+            fi
+            local args=(-u "$REPO_ROOT/tools/ai-agent-mock-server/server.py" --host 0.0.0.0 --port "$port" --mode "$mode" --scenario "$scenario")
+            [ -n "$api_key" ] && args+=(--api-key "$api_key")
+            nohup python3 "${args[@]}" >"$STATE_DIR/mock-server.log" 2>&1 &
+            local pid=$!
+            echo "$pid" >"$STATE_DIR/mock-server.pid"
+            echo "$port" >"$STATE_DIR/mock-server.port"
+
+            local healthy=0
+            local curl_args=(-fsS)
+            [ -n "$api_key" ] && curl_args+=(-H "Authorization: Bearer $api_key")
+            for _ in $(seq 1 25); do
+                if curl "${curl_args[@]}" "http://127.0.0.1:${port}/v1/health" >/dev/null 2>&1; then
+                    healthy=1
+                    break
+                fi
+                sleep 0.2
+            done
+            if [ "$healthy" -ne 1 ]; then
+                kill "$pid" 2>/dev/null || true
+                rm -f "$STATE_DIR/mock-server.pid" "$STATE_DIR/mock-server.port"
+                die "mock server failed health check on port $port (log: $STATE_DIR/mock-server.log)"
+            fi
+            if [ -n "$reverse_device" ]; then
+                adb -s "$reverse_device" reverse "tcp:${port}" "tcp:${port}"
+                printf '%s %s\n' "$reverse_device" "$port" >>"$STATE_DIR/adb-reverse.ports"
+            fi
+            echo "Mock AI server ready (pid=$pid port=$port mode=$mode scenario=$scenario)"
+            ;;
+        status)
+            if [ ! -f "$STATE_DIR/mock-server.pid" ]; then
+                echo "mock-server: stopped"
+                return 1
+            fi
+            local pid port
+            pid="$(cat "$STATE_DIR/mock-server.pid")"
+            port="$(cat "$STATE_DIR/mock-server.port")"
+            if ! kill -0 "$pid" 2>/dev/null; then
+                echo "mock-server: not running (stale pid $pid)"
+                return 1
+            fi
+            echo "mock-server: running (pid=$pid port=$port)"
+            curl -fsS "http://127.0.0.1:${port}/v1/health" || true
+            echo ""
+            ;;
+        stop)
+            if [ -f "$STATE_DIR/mock-server.pid" ]; then
+                local pid
+                pid="$(cat "$STATE_DIR/mock-server.pid")"
+                if kill -0 "$pid" 2>/dev/null; then
+                    kill "$pid" 2>/dev/null || true
+                    wait "$pid" 2>/dev/null || true
+                    echo "Stopped mock-server (pid=$pid)"
+                fi
+                rm -f "$STATE_DIR/mock-server.pid" "$STATE_DIR/mock-server.port"
+            else
+                echo "mock-server: not running"
+            fi
+            ;;
+        *)
+            die "usage: $0 mock-server start|status|stop [options]"
+            ;;
+    esac
+}
+
+cmd_layout() {
+    local device="" out="" find_label="" index=0 coords=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --out) out="$2"; shift 2 ;;
+            --find) find_label="$2"; shift 2 ;;
+            --index) index="$2"; shift 2 ;;
+            --coords) coords=1; shift ;;
+            *) die "unknown layout flag: $1" ;;
+        esac
+    done
+    local serial json
+    serial="$(resolve_device "$device")"
+    json="$(dump_layout_json "$serial")"
+    if [ -n "$out" ]; then
+        mkdir -p "$(dirname "$out")"
+        printf '%s\n' "$json" >"$out"
+    fi
+    if [ -n "$find_label" ]; then
+        local qargs=(--find "$find_label" --index "$index")
+        [ "$coords" -eq 1 ] && qargs+=(--coords)
+        printf '%s\n' "$json" | python3 "$LAYOUT_QUERY" "${qargs[@]}"
+    elif [ -z "$out" ]; then
+        printf '%s\n' "$json"
+    fi
+}
+
+cmd_tap() {
+    local device="" label="" index=0 x="" y=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --label) label="$2"; shift 2 ;;
+            --index) index="$2"; shift 2 ;;
+            --coords) x="$2"; y="$3"; shift 3 ;;
+            *) die "unknown tap flag: $1" ;;
+        esac
+    done
+    local serial
+    serial="$(resolve_device "$device")"
+    if [ -n "$label" ]; then
+        local coords
+        coords="$(dump_layout_json "$serial" | python3 "$LAYOUT_QUERY" --find "$label" --index "$index" --coords)"
+        read -r x y <<<"$coords"
+    fi
+    [ -n "$x" ] && [ -n "$y" ] || die "tap requires --label <text_or_desc> or --coords <x> <y>"
+    adb -s "$serial" shell input tap "$x" "$y"
+    echo "Tapped ($x, $y)${label:+ [$label]} on $serial"
+}
+
+cmd_type() {
+    local device="" text="" submit=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --text) text="$2"; shift 2 ;;
+            --submit) submit=1; shift ;;
+            *) die "unknown type flag: $1" ;;
+        esac
+    done
+    local serial escaped
+    serial="$(resolve_device "$device")"
+    escaped="$(escape_adb_text "$text")"
+    adb -s "$serial" shell input text "$escaped"
+    if [ "$submit" -eq 1 ]; then
+        adb -s "$serial" shell input keyevent 66
+    fi
+    echo "Typed text on $serial"
+}
+
+cmd_key() {
+    local device=""
+    if [ "${1:-}" = "--device" ]; then
+        device="$2"
+        shift 2
+    fi
+    local keycode="${1:-}"
+    [ -n "$keycode" ] || die "usage: $0 key [--device <serial>] <KEYCODE>"
+    local serial
+    serial="$(resolve_device "$device")"
+    adb -s "$serial" shell input keyevent "$keycode"
+    echo "Sent keyevent $keycode on $serial"
+}
+
+cmd_swipe() {
+    local device=""
+    if [ "${1:-}" = "--device" ]; then
+        device="$2"
+        shift 2
+    fi
+    [ $# -ge 4 ] || die "usage: $0 swipe [--device <serial>] <x1> <y1> <x2> <y2> [duration_ms]"
+    local serial
+    serial="$(resolve_device "$device")"
+    adb -s "$serial" shell input swipe "$1" "$2" "$3" "$4" "${5:-400}"
+    echo "Swiped ($1,$2)->($3,$4) on $serial"
+}
+
+cmd_screenshot() {
+    local device="" out="" annotate=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --out) out="$2"; shift 2 ;;
+            --annotate) annotate=1; shift ;;
+            *) die "unknown screenshot flag: $1" ;;
+        esac
+    done
+    [ -n "$out" ] || die "screenshot requires --out <path>"
+    mkdir -p "$(dirname "$out")"
+    local serial
+    serial="$(resolve_device "$device")"
+    if command -v android >/dev/null 2>&1; then
+        local args=(--no-metrics screen capture --device "$serial" -o "$out")
+        [ "$annotate" -eq 1 ] && args+=(--annotate)
+        if android "${args[@]}" >/dev/null 2>&1 && [ -s "$out" ]; then
+            echo "Saved screenshot: $out"
+            return 0
+        fi
+    fi
+    [ "$annotate" -eq 0 ] || die "--annotate requires 'android' CLI"
+    adb -s "$serial" exec-out screencap -p >"$out"
+    [ -s "$out" ] || die "screencap produced empty file: $out"
+    echo "Saved screenshot: $out"
+}
+
+cmd_evidence() {
+    local device="" feature="" step="state" host_only=0 variant="$DEFAULT_VARIANT"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --feature) feature="$2"; shift 2 ;;
+            --step) step="$2"; shift 2 ;;
+            --host-only) host_only=1; shift ;;
+            --variant) variant="$2"; shift 2 ;;
+            *) die "unknown evidence flag: $1" ;;
+        esac
+    done
+    [ -n "$feature" ] || die "evidence requires --feature <feature-id>"
+    local dest="$EVIDENCE_DIR/$feature"
+    mkdir -p "$dest"
+
+    # Always write provenance metadata
+    {
+        echo "timestamp_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "run_id=$RUN_ID"
+        echo "feature=$feature"
+        echo "step=$step"
+        echo "git_head=$(git -C "$REPO_ROOT" rev-parse HEAD)"
+        echo "git_branch=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+    } >"$dest/${step}.meta.txt"
+
+    if [ -f "$STATE_DIR/mock-server.log" ]; then
+        cp "$STATE_DIR/mock-server.log" "$dest/${step}.mock-server.log"
+    fi
+
+    if [ "$host_only" -eq 1 ]; then
+        cmd_doctor --variant "$variant" >"$dest/${step}.doctor.txt" 2>&1 || true
+        local apk aapt2=""
+        apk="$(apk_path_for_variant "$variant")"
+        if [ -f "$apk" ] && aapt2="$(find_aapt2)"; then
+            "$aapt2" dump badging "$apk" >"$dest/${step}.aapt2-badging.txt" 2>&1 || true
+        fi
+        if [ -f "$STATE_DIR/mock-server.port" ]; then
+            local mport
+            mport="$(cat "$STATE_DIR/mock-server.port")"
+            curl -fsS "http://127.0.0.1:${mport}/v1/health" >"$dest/${step}.mock-health.json" 2>/dev/null || true
+        fi
+        echo "Captured host-only evidence in $dest (prefix: $step)"
+        return 0
+    fi
+
+    local serial
+    serial="$(resolve_device "$device")"
+    cmd_screenshot --device "$serial" --out "$dest/${step}.png" >/dev/null
+    dump_layout_json "$serial" >"$dest/${step}.layout.json"
+    {
+        adb -s "$serial" shell dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | head -n 5 || true
+        echo "--- PACKAGE ---"
+        adb -s "$serial" shell dumpsys package "$APP_ID" 2>/dev/null | grep -E 'versionCode=|versionName=|firstInstallTime=|lastUpdateTime=' | head -n 6 || true
+    } >"$dest/${step}.activity.txt"
+    adb -s "$serial" logcat -d -t 200 --pid="$(adb -s "$serial" shell pidof "$APP_ID" 2>/dev/null | tr -d '\r')" >"$dest/${step}.logcat.txt" 2>/dev/null || true
+    {
+        echo "--- datastore ---"
+        adb -s "$serial" shell run-as "$APP_ID" ls -la files/datastore 2>/dev/null || true
+        echo "--- ai_help/conversations ---"
+        adb -s "$serial" shell run-as "$APP_ID" ls -la files/ai_help/conversations 2>/dev/null || true
+    } >"$dest/${step}.app-files.txt"
+
+    echo "Captured device evidence in $dest (prefix: $step)"
+}
+
+cmd_cleanup() {
+    local device="" keep_app_data=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --device) device="$2"; shift 2 ;;
+            --keep-app-data) keep_app_data=1; shift ;;
+            *) die "unknown cleanup flag: $1" ;;
+        esac
+    done
+
+    echo "=== GameNative Verification Cleanup (run_id=$RUN_ID) ==="
+
+    # 1. Stop mock server started by this run (by exact PID)
+    if [ -f "$STATE_DIR/mock-server.pid" ]; then
+        local mpid
+        mpid="$(cat "$STATE_DIR/mock-server.pid")"
+        if kill -0 "$mpid" 2>/dev/null; then
+            kill "$mpid" 2>/dev/null || true
+            wait "$mpid" 2>/dev/null || true
+            echo "Stopped tracked mock-server pid=$mpid"
+        fi
+    fi
+
+    # 2. Remove adb reverse rules added by this run
+    if [ -f "$STATE_DIR/adb-reverse.ports" ] && command -v adb >/dev/null 2>&1; then
+        while read -r rdev rport; do
+            [ -n "$rdev" ] && [ -n "$rport" ] || continue
+            adb -s "$rdev" reverse --remove "tcp:${rport}" >/dev/null 2>&1 || true
+            echo "Removed adb reverse tcp:${rport} on $rdev"
+        done <"$STATE_DIR/adb-reverse.ports"
+    fi
+
+    # 3. Reset sysprop / force-stop app on tracked device
+    local tracked_serial="$device"
+    [ -n "$tracked_serial" ] || [ ! -f "$STATE_DIR/device.serial" ] || tracked_serial="$(cat "$STATE_DIR/device.serial")"
+    if [ -n "$tracked_serial" ] && list_adb_devices | grep -Fxq "$tracked_serial"; then
+        if [ -f "$STATE_DIR/sysprop.set" ]; then
+            adb -s "$tracked_serial" shell setprop "$AI_SYSPROP" "" >/dev/null 2>&1 || true
+            echo "Cleared $AI_SYSPROP on $tracked_serial"
+        fi
+        if [ -f "$STATE_DIR/app.launched" ]; then
+            adb -s "$tracked_serial" shell am force-stop "$APP_ID" >/dev/null 2>&1 || true
+            if [ "$keep_app_data" -eq 0 ]; then
+                adb -s "$tracked_serial" shell pm clear "$APP_ID" >/dev/null 2>&1 || true
+                echo "Stopped and cleared $APP_ID on $tracked_serial"
+            else
+                echo "Stopped $APP_ID on $tracked_serial (kept app data)"
+            fi
+        fi
+    fi
+
+    # 4. Stop ONLY an emulator started by this run (never blanket-kill emulators)
+    if [ -f "$STATE_DIR/emulator.serial" ]; then
+        local eserial eavd
+        eserial="$(cat "$STATE_DIR/emulator.serial")"
+        eavd="$(cat "$STATE_DIR/emulator.avd" 2>/dev/null || true)"
+        if command -v android >/dev/null 2>&1 && [ -n "$eavd" ]; then
+            android --no-metrics emulator stop "$eavd" >/dev/null 2>&1 || true
+        fi
+        if command -v adb >/dev/null 2>&1 && list_adb_devices | grep -Fxq "$eserial"; then
+            adb -s "$eserial" emu kill >/dev/null 2>&1 || true
+        fi
+        if [ -f "$STATE_DIR/emulator.pid" ]; then
+            local epid
+            epid="$(cat "$STATE_DIR/emulator.pid")"
+            kill -0 "$epid" 2>/dev/null && kill "$epid" 2>/dev/null || true
+        fi
+        echo "Stopped tracked emulator $eserial"
+    fi
+
+    # 5. Remove verification-scaffolded local.properties ONLY if created by this run
+    if [ -f "$STATE_DIR/created.local.properties" ] && [ -f "$REPO_ROOT/local.properties" ]; then
+        rm -f "$REPO_ROOT/local.properties"
+        echo "Removed verification-scaffolded $REPO_ROOT/local.properties"
+    fi
+
+    # 6. Remove scratch state dir ONLY — NEVER touch EVIDENCE_DIR
+    if [ -d "$STATE_DIR" ]; then
+        rm -rf "$STATE_DIR"
+        echo "Removed scratch state: $STATE_DIR"
+    fi
+    echo "Evidence preserved at: $EVIDENCE_DIR"
+}
+
+usage() {
+    cat <<EOF
+Usage: control-gamenative <command> [options]
+
+Commands:
+  doctor       Read-only environment, APK, mock server, and device readiness check
+  build        Build a debug APK (:app:assembleModernDebug or --variant legacy)
+  launch       Install APK, clear app data, grant notifications, launch & wait for UI
+  mock-server  Manage local BYO AI mock server (start|status|stop)
+  layout       Dump normalized UI accessibility tree (or --find <label>)
+  tap          Tap element by --label <text_or_desc> or --coords <x> <y>
+  type         Type text into focused field (--text <value> [--submit])
+  key          Send Android keyevent (e.g. KEYCODE_BACK, KEYCODE_ENTER)
+  swipe        Swipe between coordinates (<x1> <y1> <x2> <y2> [duration_ms])
+  screenshot   Save PNG screenshot (--out <path> [--annotate])
+  evidence     Capture proof bundle into \$GAMENATIVE_VERIFY_EVIDENCE_DIR
+  cleanup      Stop tracked processes/emulator & remove scratch state (keeps evidence)
+
+Environment:
+  GAMENATIVE_VERIFY_RUN_ID        Isolates state & evidence per run (default: default)
+  GAMENATIVE_VERIFY_DEVICE        Default adb device serial
+  GAMENATIVE_VERIFY_EVIDENCE_DIR  Proof output directory (default: /tmp/gamenative-verify-evidence/<run_id>)
+EOF
+}
+
+subcmd="${1:-help}"
+shift || true
+case "$subcmd" in
+    doctor) cmd_doctor "$@" ;;
+    build) cmd_build "$@" ;;
+    launch) cmd_launch "$@" ;;
+    mock-server) cmd_mock_server "$@" ;;
+    layout) cmd_layout "$@" ;;
+    tap) cmd_tap "$@" ;;
+    type) cmd_type "$@" ;;
+    key) cmd_key "$@" ;;
+    swipe) cmd_swipe "$@" ;;
+    screenshot) cmd_screenshot "$@" ;;
+    evidence) cmd_evidence "$@" ;;
+    cleanup) cmd_cleanup "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command '$subcmd' (run '$0 help')" ;;
+esac

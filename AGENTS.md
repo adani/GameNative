@@ -2,7 +2,7 @@
 
 ## pstack
 
-This repo vendors a core subset of [pstack](https://github.com/backnotprop/pstack) under `.agents/`. `<pstack>` in pstack skills means `.agents/` (it holds `skills/`, `docs/`, and `agents/`).
+This repo vendors [pstack](https://github.com/backnotprop/pstack) under `.agents/`. `<pstack>` in pstack skills means `.agents/` (it holds `skills/`, `docs/`, and `agents/`).
 
 - Antigravity name mapping: read `.agents/docs/harness/antigravity.md` once per session before running a pstack skill that spawns subagents or names Cursor tools.
 - Model choices per role: `.agents/pstack-models.md` (copy it to `~/.agents/pstack-models.md` if that file is missing). Re-run `/setup-pstack` to change them.

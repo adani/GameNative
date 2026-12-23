@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -292,6 +293,7 @@ private const val SHORT_WINDOW_DP = 450
  * Full-screen System Menu
  * Opens with START button, shows profile and system settings
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SystemMenu(
     isOpen: Boolean,

@@ -12,7 +12,7 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
-    if: github.actor == 'utkarshdalal'
+    if: github.actor == 'adani'
 
     steps:
     - name: Free disk space
@@ -106,16 +106,10 @@ jobs:
         yes | "$SDKMANAGER" --install "build-tools;34.0.0"
 
     - name: Build with Gradle
-      run: |
-        ./gradlew -Pkotlin.daemon.jvmargs=-Xmx4g :app:bundleLegacyRelease
-        ./gradlew -Pkotlin.daemon.jvmargs=-Xmx4g :app:bundleModernRelease
-        ./gradlew -Pkotlin.daemon.jvmargs=-Xmx4g :app:bundleLegacyXrRelease
+      run: ./gradlew -Pkotlin.daemon.jvmargs=-Xmx4g :app:bundleLegacyRelease
 
-    - name: Stage bundles
-      run: |
-        mv app/build/outputs/bundle/legacyRelease/app-legacy-release.aab app-release.aab
-        mv app/build/outputs/bundle/modernRelease/app-modern-release.aab app-modern-release.aab
-        mv app/build/outputs/bundle/legacyXrRelease/app-legacyXr-release.aab app-legacy-xr-release.aab
+    - name: Stage bundle
+      run: mv app/build/outputs/bundle/legacyRelease/app-legacy-release.aab app-release.aab
 
     - name: Stop Gradle daemons
       run: |
@@ -123,17 +117,11 @@ jobs:
         df -h /
         free -m
 
-    - name: Extract APKs from Bundles
+    - name: Extract APK from Bundle
       run: |
         java -Xmx3g -jar tools/bundletool-all-1.17.2.jar build-apks --bundle=app-release.aab --output=app-release.apks --mode=universal
         unzip -o app-release.apks universal.apk
         rm app-release.apks app-release.aab
-        java -Xmx3g -jar tools/bundletool-all-1.17.2.jar build-apks --bundle=app-modern-release.aab --output=app-modern-release.apks --mode=universal
-        unzip -p app-modern-release.apks universal.apk > universal-modern.apk
-        rm app-modern-release.apks app-modern-release.aab
-        java -Xmx3g -jar tools/bundletool-all-1.17.2.jar build-apks --bundle=app-legacy-xr-release.aab --output=app-legacy-xr-release.apks --mode=universal
-        unzip -p app-legacy-xr-release.apks universal.apk > universal-legacy-xr.apk
-        rm app-legacy-xr-release.apks app-legacy-xr-release.aab
         df -h /
 
     - name: Copy lineage file
@@ -141,7 +129,7 @@ jobs:
         mkdir -p app/keystores
         cp prod-debug.lineage app/keystores/prod-debug.lineage
 
-    - name: Dual sign universal APKs
+    - name: Dual sign universal APK
       env:
         DEBUG_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
         DEBUG_KEY_PASS: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
@@ -154,36 +142,22 @@ jobs:
         if [ ! -d "$BUILD_TOOLS_DIR" ]; then
           BUILD_TOOLS_DIR="${ANDROID_SDK_ROOT}/build-tools/34.0.0"
         fi
-        for apk in universal.apk universal-modern.apk universal-legacy-xr.apk; do
-          "${BUILD_TOOLS_DIR}/apksigner" sign \
-            --lineage app/keystores/prod-debug.lineage \
-            --ks app/keystores/keystore \
-            --ks-key-alias "$DEBUG_ALIAS" \
-            --ks-pass pass:$DEBUG_STORE_PASS \
-            --key-pass pass:$DEBUG_KEY_PASS \
-            --next-signer --ks app/keystores/prod.keystore \
-            --ks-key-alias "$PROD_ALIAS" \
-            --ks-pass pass:$PROD_STORE_PASS \
-            --key-pass pass:$PROD_KEY_PASS \
-            --out "${apk%.apk}-signed.apk" \
-            "$apk"
-          mv "${apk%.apk}-signed.apk" "$apk"
-        done
+        "${BUILD_TOOLS_DIR}/apksigner" sign \
+          --lineage app/keystores/prod-debug.lineage \
+          --ks app/keystores/keystore \
+          --ks-key-alias "$DEBUG_ALIAS" \
+          --ks-pass pass:$DEBUG_STORE_PASS \
+          --key-pass pass:$DEBUG_KEY_PASS \
+          --next-signer --ks app/keystores/prod.keystore \
+          --ks-key-alias "$PROD_ALIAS" \
+          --ks-pass pass:$PROD_STORE_PASS \
+          --key-pass pass:$PROD_KEY_PASS \
+          --out universal-signed.apk \
+          universal.apk
+        mv universal-signed.apk universal.apk
 
     - name: Upload Legacy APK
       uses: actions/upload-artifact@v4
       with:
         name: adhoc-signed-${{ steps.meta.outputs.suffix }}
         path: ${{ github.workspace }}/universal.apk
-
-    - name: Upload Modern APK
-      uses: actions/upload-artifact@v4
-      with:
-        name: adhoc-signed-modern-${{ steps.meta.outputs.suffix }}
-        path: ${{ github.workspace }}/universal-modern.apk
-
-    - name: Upload Legacy XR APK
-      uses: actions/upload-artifact@v4
-      with:
-        name: adhoc-signed-legacy-xr-${{ steps.meta.outputs.suffix }}
-        path: ${{ github.workspace }}/universal-legacy-xr.apk

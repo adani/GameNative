@@ -41,3 +41,11 @@ The `legacy` flavor is the primary Android build target for this fork.
 - Treat `modern`, `legacyXr`, and `modernXr` as unmaintained in this fork. Do not add flavor-specific features, UI, resources, or routine maintenance to them.
 - Edit `modern`, `legacyXr`, or `modernXr` only when a change to shared code (`app/src/main/`, `:ubuntufs`, `:iq80-leveldb`, `:snappy-java`, or shared Gradle or test configuration) breaks compilation or a shared contract in those flavors. Keep those fixes minimal.
 - Keep the `modern`, `legacyXr`, and `modernXr` flavor definitions and source sets in place unless asked to remove them, so upstream merges stay manageable.
+
+## Repository workflow
+
+`adani` is the sole maintainer of this fork.
+
+- The default branch is `master`.
+- Do not open pull requests by default. This overrides the `Opening a PR` step in pstack playbooks.
+- Commit completed, verified changes to `master` (or merge a local working branch into `master`) and push to `origin/master` unless the user asks for a PR.

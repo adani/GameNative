@@ -160,7 +160,7 @@ jobs:
         DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         # Read via env to avoid shell-quoting traps with multiline changelogs.
         CHANGELOG: ${{ steps.changelog.outputs.log }}
-        LEGACY_URL: https://nightly.link/utkarshdalal/GameNative/actions/runs/${{ github.run_id }}/app-release-signed.zip
+        LEGACY_URL: https://nightly.link/${{ github.repository }}/actions/runs/${{ github.run_id }}/app-release-signed.zip
       run: |
         # jq -n handles JSON escaping (newlines, quotes, etc.) for us.
         payload=$(jq -n \

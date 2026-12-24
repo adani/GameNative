@@ -92,13 +92,10 @@ jobs:
       - name: Build with Gradle
         run: |
           ./gradlew :app:bundleLegacyRelease
-          ./gradlew :app:bundleLegacyXrRelease
           free -m
 
-      - name: Stage bundles
-        run: |
-          mv app/build/outputs/bundle/legacyRelease/app-legacy-release.aab app-release.aab
-          mv app/build/outputs/bundle/legacyXrRelease/app-legacyXr-release.aab app-legacy-xr-release.aab
+      - name: Stage bundle
+        run: mv app/build/outputs/bundle/legacyRelease/app-legacy-release.aab app-release.aab
 
       - name: Stop Gradle daemons
         run: |
@@ -106,7 +103,7 @@ jobs:
           df -h /
           free -m
 
-      - name: Extract APKs from Bundles
+      - name: Extract APK from Bundle
         run: |
           java -Xmx3g -jar tools/bundletool-all-1.17.2.jar build-apks \
             --bundle=app-release.aab \
@@ -114,12 +111,6 @@ jobs:
             --mode=universal
           unzip -o app-release.apks universal.apk
           rm app-release.apks app-release.aab
-          java -Xmx3g -jar tools/bundletool-all-1.17.2.jar build-apks \
-            --bundle=app-legacy-xr-release.aab \
-            --output=app-legacy-xr-release.apks \
-            --mode=universal
-          unzip -p app-legacy-xr-release.apks universal.apk > universal-legacy-xr.apk
-          rm app-legacy-xr-release.apks app-legacy-xr-release.aab
           df -h /
 
       - name: Copy lineage file
@@ -127,7 +118,7 @@ jobs:
           mkdir -p app/keystores
           cp prod-debug.lineage app/keystores/prod-debug.lineage
 
-      - name: Dual sign universal APKs
+      - name: Dual sign universal APK
         env:
           DEBUG_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
           DEBUG_KEY_PASS: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
@@ -140,29 +131,25 @@ jobs:
           if [ ! -d "$BUILD_TOOLS_DIR" ]; then
             BUILD_TOOLS_DIR="${ANDROID_SDK_ROOT}/build-tools/34.0.0"
           fi
-          for apk in universal.apk universal-legacy-xr.apk; do
-            "${BUILD_TOOLS_DIR}/apksigner" sign \
-              --lineage app/keystores/prod-debug.lineage \
-              --ks app/keystores/keystore \
-              --ks-key-alias "$DEBUG_ALIAS" \
-              --ks-pass pass:$DEBUG_STORE_PASS \
-              --key-pass pass:$DEBUG_KEY_PASS \
-              --next-signer --ks app/keystores/prod.keystore \
-              --ks-key-alias "$PROD_ALIAS" \
-              --ks-pass pass:$PROD_STORE_PASS \
-              --key-pass pass:$PROD_KEY_PASS \
-              --out "${apk%.apk}-signed.apk" \
-              "$apk"
-            mv "${apk%.apk}-signed.apk" "$apk"
-          done
+          "${BUILD_TOOLS_DIR}/apksigner" sign \
+            --lineage app/keystores/prod-debug.lineage \
+            --ks app/keystores/keystore \
+            --ks-key-alias "$DEBUG_ALIAS" \
+            --ks-pass pass:$DEBUG_STORE_PASS \
+            --key-pass pass:$DEBUG_KEY_PASS \
+            --next-signer --ks app/keystores/prod.keystore \
+            --ks-key-alias "$PROD_ALIAS" \
+            --ks-pass pass:$PROD_STORE_PASS \
+            --key-pass pass:$PROD_KEY_PASS \
+            --out universal-signed.apk \
+            universal.apk
+          mv universal-signed.apk universal.apk
 
-      - name: Upload APKs for next job
+      - name: Upload APK for next job
         uses: actions/upload-artifact@v4
         with:
           name: universal-apk
-          path: |
-            universal.apk
-            universal-legacy-xr.apk
+          path: universal.apk
 
   release:
     needs: build
@@ -175,11 +162,10 @@ jobs:
           name: universal-apk
           path: ./
 
-      - name: Rename APKs
+      - name: Rename APK
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           mv universal.apk "gamenative-$TAG.apk"
-          mv universal-legacy-xr.apk "gamenative-$TAG-legacy-xr.apk"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -192,9 +178,6 @@ jobs:
           body: |
             ## Downloads
             - **`gamenative-${{ github.ref_name }}.apk`** — Standard build. Recommended for most users.
-            - **`gamenative-${{ github.ref_name }}-legacy-xr.apk`** — XR build for Quest headsets.
-          files: |
-            gamenative-${{ github.ref_name }}.apk
-            gamenative-${{ github.ref_name }}-legacy-xr.apk
+          files: gamenative-${{ github.ref_name }}.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

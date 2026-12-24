@@ -12,12 +12,8 @@ on:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [Legacy, Modern]
     runs-on: ubuntu-latest
-    name: build (${{ matrix.variant }})
+    name: build (Legacy)
 
     steps:
       - name: Checking out GameNative
@@ -54,13 +50,13 @@ jobs:
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
-      - name: Run unit tests (${{ matrix.variant }})
+      - name: Run unit tests (Legacy)
         timeout-minutes: 45
         run: |
           : > gradle.log
           tail -n +1 -F gradle.log &
           tail_pid=$!
-          ./gradlew :app:test${{ matrix.variant }}DebugUnitTest > gradle.log 2>&1 &
+          ./gradlew :app:testLegacyDebugUnitTest > gradle.log 2>&1 &
           gradle_pid=$!
           last_size=0
           stalled_for=0

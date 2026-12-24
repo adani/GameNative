@@ -136,6 +136,7 @@ android {
     productFlavors {
         create("legacy") {
             dimension = "androidApi"
+            isDefault = true
             targetSdk = 28
             ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             buildConfigField("boolean", "MODERN_ANDROID", "false")

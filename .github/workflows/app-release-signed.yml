@@ -92,34 +92,25 @@ jobs:
     - name: Build with Gradle
       run: |
         ./gradlew -Pkotlin.daemon.jvmargs=-Xmx4g :app:bundleLegacyRelease
-        ./gradlew -Pkotlin.daemon.jvmargs=-Xmx4g :app:bundleModernRelease
-        ./gradlew -Pkotlin.daemon.jvmargs=-Xmx4g :app:bundleLegacyXrRelease
         free -m
 
-    - name: Stage bundles
-      run: |
-        cp app/build/outputs/bundle/legacyRelease/app-legacy-release.aab app-release.aab
-        cp app/build/outputs/bundle/modernRelease/app-modern-release.aab app-modern-release.aab
-        cp app/build/outputs/bundle/legacyXrRelease/app-legacyXr-release.aab app-legacy-xr-release.aab
+    - name: Stage bundle
+      run: cp app/build/outputs/bundle/legacyRelease/app-legacy-release.aab app-release.aab
 
     - name: Stop Gradle daemon to free memory
       run: ./gradlew --stop
 
-    - name: Extract APKs from Bundles
+    - name: Extract APK from Bundle
       run: |
         java -jar tools/bundletool-all-1.17.2.jar build-apks --bundle=app-release.aab --output=app-release.apks --mode=universal
         unzip -o app-release.apks universal.apk
-        java -jar tools/bundletool-all-1.17.2.jar build-apks --bundle=app-modern-release.aab --output=app-modern-release.apks --mode=universal
-        unzip -p app-modern-release.apks universal.apk > universal-modern.apk
-        java -jar tools/bundletool-all-1.17.2.jar build-apks --bundle=app-legacy-xr-release.aab --output=app-legacy-xr-release.apks --mode=universal
-        unzip -p app-legacy-xr-release.apks universal.apk > universal-legacy-xr.apk
 
     - name: Copy lineage file
       run: |
         mkdir -p app/keystores
         cp prod-debug.lineage app/keystores/prod-debug.lineage
 
-    - name: Dual sign universal APKs
+    - name: Dual sign universal APK
       env:
         DEBUG_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
         DEBUG_KEY_PASS: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
@@ -132,39 +123,25 @@ jobs:
         if [ ! -d "$BUILD_TOOLS_DIR" ]; then
           BUILD_TOOLS_DIR="${ANDROID_SDK_ROOT}/build-tools/34.0.0"
         fi
-        for apk in universal.apk universal-modern.apk universal-legacy-xr.apk; do
-          "${BUILD_TOOLS_DIR}/apksigner" sign \
-            --lineage app/keystores/prod-debug.lineage \
-            --ks app/keystores/keystore \
-            --ks-key-alias "$DEBUG_ALIAS" \
-            --ks-pass pass:$DEBUG_STORE_PASS \
-            --key-pass pass:$DEBUG_KEY_PASS \
-            --next-signer --ks app/keystores/prod.keystore \
-            --ks-key-alias "$PROD_ALIAS" \
-            --ks-pass pass:$PROD_STORE_PASS \
-            --key-pass pass:$PROD_KEY_PASS \
-            --out "${apk%.apk}-signed.apk" \
-            "$apk"
-          mv "${apk%.apk}-signed.apk" "$apk"
-        done
+        "${BUILD_TOOLS_DIR}/apksigner" sign \
+          --lineage app/keystores/prod-debug.lineage \
+          --ks app/keystores/keystore \
+          --ks-key-alias "$DEBUG_ALIAS" \
+          --ks-pass pass:$DEBUG_STORE_PASS \
+          --key-pass pass:$DEBUG_KEY_PASS \
+          --next-signer --ks app/keystores/prod.keystore \
+          --ks-key-alias "$PROD_ALIAS" \
+          --ks-pass pass:$PROD_STORE_PASS \
+          --key-pass pass:$PROD_KEY_PASS \
+          --out universal-signed.apk \
+          universal.apk
+        mv universal-signed.apk universal.apk
 
     - name: Upload Legacy APK
       uses: actions/upload-artifact@v4
       with:
         name: app-release-signed
         path: ${{ github.workspace }}/universal.apk
-
-    - name: Upload Modern APK
-      uses: actions/upload-artifact@v4
-      with:
-        name: app-release-signed-modern
-        path: ${{ github.workspace }}/universal-modern.apk
-
-    - name: Upload Legacy XR APK
-      uses: actions/upload-artifact@v4
-      with:
-        name: app-release-signed-legacy-xr
-        path: ${{ github.workspace }}/universal-legacy-xr.apk
 
     - name: Build changelog text
       id: changelog
@@ -184,14 +161,10 @@ jobs:
         # Read via env to avoid shell-quoting traps with multiline changelogs.
         CHANGELOG: ${{ steps.changelog.outputs.log }}
         LEGACY_URL: https://nightly.link/utkarshdalal/GameNative/actions/runs/${{ github.run_id }}/app-release-signed.zip
-        MODERN_URL: https://nightly.link/utkarshdalal/GameNative/actions/runs/${{ github.run_id }}/app-release-signed-modern.zip
-        LEGACY_XR_URL: https://nightly.link/utkarshdalal/GameNative/actions/runs/${{ github.run_id }}/app-release-signed-legacy-xr.zip
       run: |
         # jq -n handles JSON escaping (newlines, quotes, etc.) for us.
         payload=$(jq -n \
           --arg legacy "$LEGACY_URL" \
-          --arg modern "$MODERN_URL" \
-          --arg legacyXr "$LEGACY_XR_URL" \
           --arg changes "$CHANGELOG" \
-          '{content: "**New Android build**\nRegular Build (Recommended): \($legacy)\nModern Build (Play Store, features stripped): \($modern)\nXR Build (for Quest): \($legacyXr)\n\nChanges:\n\($changes)"}')
+          '{content: "**New Android build**\nRegular Build (Recommended): \($legacy)\n\nChanges:\n\($changes)"}')
         curl -H 'Content-Type: application/json' -d "$payload" "$DISCORD_WEBHOOK_URL"

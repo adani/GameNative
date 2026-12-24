@@ -31,17 +31,79 @@ There are **no user accounts, registration flows, subscriptions, paywalls, or Pl
                      │     BYO Server (yours)    │
                      │   • Queue / Async jobs    │
                      │   • Artifact & blob store │
+                     │   • Card validation       │
                      └─────────────┬─────────────┘
-                                   │
+                                   │ AgentBackend interface
                                    ▼
-                     ┌───────────────────────────┐
-                     │      Cloud AI Agent       │
-                     │  (log analysis, tool use, │
-                     │   patch/component builds) │
-                     └───────────────────────────┘
+          ┌──────────────┬─────────┴────┬──────────────┬──────────────┐
+          │ Claude Code  │ Codex CLI    │ OpenCode     │ Antigravity  │ …any CLI / API
+          │ adapter      │ adapter      │ adapter      │ adapter      │
+          └──────────────┴──────────────┴──────────────┴──────────────┘
 ```
 
+The agent behind the server is **pluggable**. The server owns the HTTP contract, the job queue, storage and card validation. The actual analysis is done by a swappable `AgentBackend` (Claude Code, Codex, OpenCode, Antigravity, or anything else). See `docs/AGENT_BACKENDS.md` in the `gamenative-agent-server` repository.
+
 All conversation history, message IDs, progress state, and retry context are persisted locally on the device under `filesDir/ai_help/conversations/<id>.json`. The server may be stateless or stateful as desired — each `/v1/handoff` request includes recent conversation history, game info, device info, and any report metadata.
+
+---
+
+## Primary Workflow: Fix & Optimize Game Config
+
+The server's main job is **fixing and optimizing a game's container config** (Wine/Proton, Box64/FEXCore, graphics driver, DXVK/VKD3D, env vars, Windows components). Every other capability (files, patches, components) supports that loop.
+
+`report.intent` tells the agent what the user wants:
+
+| `intent` | Meaning | Typical `goals` |
+|---|---|---|
+| `fix` | The game is broken (won't start, crashes, black screen, missing audio, controller problems, and so on). | `stability` |
+| `optimize` | The game works, but the user wants it to run better. | `performance`, `frame_pacing`, `battery`, `thermals`, `quality` |
+| `diagnose` | Explain what is happening without changing anything yet. | — |
+
+If `intent` is missing, the agent works it out from `issueText`.
+
+### Call sequence
+
+```mermaid
+sequenceDiagram
+    participant APK
+    participant Server
+    participant Agent as AgentBackend
+    APK->>Server: GET /v1/health (Test connection)
+    APK->>Server: POST /v1/handoff turn_type=report (context + configs + logs)
+    Server-->>APK: 202 {job_id, poll_after_ms}
+    Server->>Agent: run(job workspace)
+    loop until completed / failed
+        APK->>Server: GET /v1/jobs/{job_id}
+    end
+    Agent-->>Server: reply.json (validated cards)
+    Server-->>APK: completed + reply (suggestion card)
+    opt Agent needs more evidence
+        Note over APK,Server: files_request → listing / files/begin + PUT → files_uploaded
+    end
+    Note over APK: User applies suggestion and plays (run.minSeconds)
+    APK->>Server: POST /v1/handoff turn_type=logs (new perf/log from rerun)
+    Server-->>APK: refined suggestion, or "looks good"
+    APK->>Server: POST /v1/handoff turn_type=outcome (solved true/false)
+    Server-->>APK: 200 {status: acknowledged}
+```
+
+### Steps
+
+1. **`GET /v1/health`**: run once from Settings → **Test connection**.
+2. **`POST /v1/handoff`, `turn_type: "report"`**: multipart with:
+   - `payload`, containing `game`, `device`, `container`, `report.configs` (a full snapshot of the current container config), `report.intent`/`goals`/`issueText`.
+   - Log parts chosen by the [capture policy](#capture-policy).
+3. **Poll `GET /v1/jobs/{job_id}`**, only when the response was `202`. A `200` response already contains the reply.
+4. **Reply with a `suggestion` card.** It holds config `changes` (each with a `why`). To verify the change, it should also set `rerun: true` and a `run` block (`minSeconds`, `instruction`, debug `env`/`winedebug`, extra `attach`).
+5. **Escalate only when needed**:
+   - Ask for evidence with a `files_request` card. The APK answers with a `listing` turn or a `files_uploaded` turn.
+   - Replace a file or merge registry values with a `patch` card. The APK reports back with a `patch_outcome` turn.
+   - Install a different driver/DXVK/Proton/etc. with a `component` card. The APK reports back with a `component_outcome` turn.
+6. **Verification rerun → `turn_type: "logs"`**: the APK sends the new `perf`/`log`/`container_log` captured with the suggested config. For `optimize`, the agent compares the new `perf.json` with the previous run's (average FPS, 1% lows, frame-time variance, thermals) and then refines or confirms.
+7. **`turn_type: "outcome"`**: the user taps **It worked** or **Still broken**. The server acknowledges. A server may store a `solved: true` outcome, together with the game, version, device and container, as a known-good config for future requests.
+
+> [!TIP]
+> The rule is "the smallest change that works". Prefer one `suggestion` with a few env/config changes and a verification rerun. Use a `patch` or `component` card only after config changes have been tried or ruled out by the evidence.
 
 ---
 
@@ -109,7 +171,13 @@ Supports **two content types**:
    - `logcat` (optional): `logcat.gz` (`application/gzip`) — Android logcat capture.
    - `cpu_profile` (optional): `cpu_profile.json` (`application/json`) — CPU profile sample.
    - `exit_trace` (optional): `exit_trace.txt` (`text/plain`) — Android hard-exit trace.
+   - `container_log` (optional, *extension*): `container_log.gz` (`application/gzip`) — GameNative container / launcher log (container boot, Box64/FEXCore, driver and DX wrapper loading).
+   - `game_log` (optional, *extension*): `game_log.gz` (`application/gzip`) — the game's own log(s) (for example `Player.log`, `output_log.txt`, crash logs). If there are several files, gzip them as a tar archive.
+   - `dxvk_log` (optional, *extension*): `dxvk_log.gz` (`application/gzip`) — DXVK / VKD3D-Proton logs (`*_d3d11.log`, `*_dxgi.log`, `vkd3d-proton.log`).
 2. **`application/json`** (used when no files are attached): the `payload` JSON object directly.
+
+> [!NOTE]
+> Fields and parts marked *extension* are **optional, additive v1 fields**. Servers must accept payloads without them, and older APKs simply don't send them. See [Context Capture](#context-capture) for when the APK should include each one.
 
 **`payload` schema:**
 ```json
@@ -124,7 +192,19 @@ Supports **two content types**:
   },
   "game": {
     "app_id": "STEAM_12345",
-    "name": "Example Game"
+    "name": "Example Game",
+    "store": "steam",
+    "store_app_id": "12345",
+    "version": "1.0.7",
+    "build_id": "14820311",
+    "branch": "public",
+    "language": "english",
+    "executable": "Bin/Game.exe",
+    "launch_args": "-dx11",
+    "install_size": 52428800000,
+    "dlc": [
+      { "id": "12346", "name": "Example Expansion", "installed": true, "enabled": true }
+    ]
   },
   "device": {
     "name": "Example Device",
@@ -132,7 +212,25 @@ Supports **two content types**:
     "manufacturer": "samsung",
     "soc": "Snapdragon 8 Gen 3",
     "gpu": "Adreno 750",
-    "android_version": "15"
+    "android_version": "15",
+    "api_level": 35,
+    "ram_mb": 12288,
+    "abi": "arm64-v8a",
+    "gpu_driver": "Qualcomm 0800.32",
+    "vulkan_version": "1.3.284",
+    "display": { "width": 3120, "height": 1440, "refresh_hz": 120 }
+  },
+  "container": {
+    "id": "container-3",
+    "wine_version": "proton-9.0-arm64ec",
+    "emulator": "fexcore",
+    "emulator_version": "2412",
+    "graphics_driver": "turnip",
+    "graphics_driver_version": "turnip-25.0.0",
+    "dx_wrapper": "dxvk",
+    "dx_wrapper_version": "dxvk-2.4.1",
+    "vkd3d_version": "vkd3d-proton-2.13",
+    "screen_size": "1280x720"
   },
   "message": {
     "text": "Game crashes right after the logo screen."
@@ -141,7 +239,11 @@ Supports **two content types**:
     "gameName": "Example Game",
     "appId": "STEAM_12345",
     "configs": {},
-    "issueText": "Game crashes right after the logo screen."
+    "issueText": "Game crashes right after the logo screen.",
+    "intent": "fix",
+    "goals": ["stability"],
+    "symptoms": ["crash_on_start"],
+    "attached": ["log", "container_log", "perf"]
   },
   "history": [
     {
@@ -367,6 +469,7 @@ Validation:
 - Up to `20` changes; no duplicate `(key, name)`.
 - `envVars` rejects `WINEDEBUG`; `op` is `"set"` or `"unset"`.
 - Sub-keys allowed only on `dxwrapperConfig`, `wincomponents` (values `"0"`/`"1"`), and `graphicsDriverConfig`.
+- `run.attach` values: `wrapper_diag` (existing), plus the *extension* capture names `log`, `container_log`, `game_log`, `dxvk_log`, `perf`, `logcat`, `cpu_profile`. APK builds that don't recognise an extension value should ignore it rather than reject the whole card.
 
 ### `files_request` (`SupportFilesRequest`)
 ```json
@@ -457,6 +560,69 @@ Supported `(type, packageFormat, apply.key)` tuples:
 - `vkd3d` / `content-package` / `dxwrapperConfig.vkd3dVersion`
 - `proton` / `content-package` / `wineVersion`
 - `lsfg` / `lsfg-layer-zip` / `lsfgLayerVersion`
+
+---
+
+## Context Capture
+
+Good config advice depends on knowing exactly *what* is running *where*. This section lists every context field and log source, and says when the APK should send each one.
+
+### Context fields (extensions)
+
+| Object | Field | Example | Notes |
+|---|---|---|---|
+| `game` | `store` | `steam` | `steam`, `gog`, `epic`, `amazon`, `custom` (non-store/imported exe). |
+| `game` | `store_app_id` | `12345` | The store's native ID. (`app_id` keeps the GameNative-prefixed form.) |
+| `game` | `version` | `1.0.7` | Human-readable game version if known (from the store manifest or the exe's version resource). |
+| `game` | `build_id` | `14820311` | Steam build ID / GOG build / Epic build version. Identifies the exact build. |
+| `game` | `branch` | `public` | Store beta branch, if any. |
+| `game` | `language` | `english` | Installed language. |
+| `game` | `executable`, `launch_args` | `Bin/Game.exe`, `-dx11` | Path relative to the install folder, plus any user launch options. |
+| `game` | `install_size` | `52428800000` | In bytes. |
+| `game` | `dlc[]` | `{id,name,installed,enabled}` | Owned DLC and whether each is installed/enabled. Matters for crashes and missing content. |
+| `device` | `api_level`, `ram_mb`, `abi` | `35`, `12288`, `arm64-v8a` | Extra detail alongside `android_version`. |
+| `device` | `gpu_driver`, `vulkan_version` | `Qualcomm 0800.32`, `1.3.284` | The system Vulkan driver, as reported by the device. |
+| `device` | `display` | `{width,height,refresh_hz}` | Native panel size and refresh rate. |
+| `container` | `wine_version`, `emulator`(+`_version`), `graphics_driver`(+`_version`), `dx_wrapper`(+`_version`), `vkd3d_version`, `screen_size` | see payload example | A summary of the runtime that was *actually used* for the run. The full editable config stays in `report.configs`. |
+| `report` | `configs` | `{...}` | The full container config snapshot. It uses the same keys that `suggestion.changes[].key` targets (`envVars`, `dxwrapperConfig`, `graphicsDriverConfig`, `wincomponents`, …). |
+| `report` | `intent`, `goals[]`, `symptoms[]` | `optimize`, `["performance"]`, `["stutter"]` | See [Primary Workflow](#primary-workflow-fix--optimize-game-config). Suggested `symptoms`: `crash_on_start`, `crash_ingame`, `black_screen`, `hang`, `stutter`, `low_fps`, `graphics_glitch`, `no_audio`, `controller`, `launcher`, `online`. |
+| `report` | `attached[]` | `["log","perf"]` | The names of the multipart parts included in this turn, so the server can tell "not captured" apart from "empty". |
+
+Unknown values should be **left out** rather than sent as empty strings. Servers must handle any of these fields being absent.
+
+### Log sources
+
+| Multipart part | Content | Produced by |
+|---|---|---|
+| `log` | Wine / guest debug log (`WINEDEBUG` channels) | Wine/Proton |
+| `container_log` *(ext)* | Container boot, Box64/FEXCore, driver and DX wrapper loading, launcher output | GameNative container runtime |
+| `game_log` *(ext)* | The game's own logs and crash files (`Player.log`, `output_log.txt`, `*.dmp` metadata, engine logs) | The game |
+| `dxvk_log` *(ext)* | DXVK / VKD3D-Proton logs | DX wrapper |
+| `perf` | Session telemetry: FPS, frame times, CPU/GPU load, temperatures, throttling | GameNative |
+| `cpu_profile` | CPU profile sample | GameNative (on request, `needs_cpu_run`) |
+| `logcat` | Android logcat | Android |
+| `exit_trace` | Hard-exit trace | Android |
+
+All logs are gzipped. The APK should cap each part (suggested: 8 MiB compressed) and keep the **tail** when truncating, because the failure is usually at the end.
+
+### Capture policy
+
+The goal is to send enough evidence to act on the first turn, without uploading everything every time.
+
+| Situation | Always | By default | Only on request |
+|---|---|---|---|
+| Any `report` | `game`, `device`, `container`, `report.configs`, `intent` | — | — |
+| `intent: fix`: crash / won't start | | `log`, `container_log`, `exit_trace`, `game_log` (if found) | `logcat`, `dxvk_log`, specific files |
+| `intent: fix`: graphics glitch / black screen | | `log`, `container_log`, `dxvk_log` | `game_log`, files |
+| `intent: optimize` | | `perf` (from a run of at least 60 s), `container_log` | `cpu_profile`, `dxvk_log`, `log` |
+| Verification rerun (`logs` turn) | | Everything listed in the previous `suggestion.run.attach`, plus `perf` | — |
+
+"Only on request" means the agent asks for it in one of two ways:
+- **Next run:** `suggestion.run` with `rerun: true` and `attach` (for example `["dxvk_log","logcat"]`), plus debug `env`/`winedebug`, makes the APK capture these on the next run.
+- **Existing files:** a `files_request` card fetches files that are already on the device (game crash dumps, config `.ini` files, save-adjacent logs) through `listing` / `files/begin`.
+
+> [!IMPORTANT]
+> Privacy: logs can contain user names, paths, and account IDs. The APK should show the user which parts are attached before sending. Servers should not keep raw logs longer than a job needs, unless the operator has configured otherwise.
 
 ---
 

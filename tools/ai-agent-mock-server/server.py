@@ -40,6 +40,16 @@ CAPABILITIES = [
 ]
 
 ACK_TURN_TYPES = {"outcome", "patch_outcome", "component_outcome"}
+ALLOWED_MULTIPART_PARTS: dict[str, tuple[str, bool]] = {
+    "log": ("log.gz", True),
+    "perf": ("perf.json", False),
+    "logcat": ("logcat.gz", True),
+    "cpu_profile": ("cpu_profile.json", False),
+    "exit_trace": ("exit_trace.txt", False),
+    "container_log": ("container_log.gz", True),
+    "game_log": ("game_log.gz", True),
+    "dxvk_log": ("dxvk_log.gz", True),
+}
 JOB_PATH_RE = re.compile(r"^/v1/jobs/([A-Za-z0-9._-]+)$")
 JOB_CANCEL_RE = re.compile(r"^/v1/jobs/([A-Za-z0-9._-]+)/cancel$")
 FILE_BLOB_RE = re.compile(r"^/v1/files/blob/([A-Za-z0-9._-]+)$")
@@ -101,6 +111,73 @@ def count_gzip_lines(data: bytes) -> int | None:
         return None
 
 
+def summarize_part(name: str, data: bytes) -> str:
+    filename, is_gzip = ALLOWED_MULTIPART_PARTS[name]
+    if is_gzip:
+        lines = count_gzip_lines(data)
+        if lines is not None:
+            return f"{lines} lines in `{filename}`"
+    return f"{len(data)} bytes in `{filename}`"
+
+
+def format_context_sections(
+    game: dict[str, Any],
+    device: dict[str, Any],
+    container: dict[str, Any],
+    report: dict[str, Any],
+) -> list[tuple[str, str]]:
+    sections: list[tuple[str, str]] = []
+
+    def join_fields(src: dict[str, Any], keys: tuple[str, ...]) -> list[str]:
+        return [f"{k}={src[k]}" for k in keys if src.get(k) not in (None, "")]
+
+    game_items = join_fields(
+        game,
+        ("store", "store_app_id", "version", "build_id", "branch", "executable", "launch_args"),
+    )
+    if game_items:
+        sections.append(("Game context", ", ".join(game_items)))
+
+    device_items = join_fields(device, ("api_level", "ram_mb", "abi", "gpu_driver", "vulkan_version"))
+    display = device.get("display")
+    if isinstance(display, dict):
+        w, h, hz = display.get("width"), display.get("height"), display.get("refresh_hz")
+        if w and h:
+            disp = f"{w}x{h}" + (f"@{hz}Hz" if hz else "")
+            device_items.append(f"display={disp}")
+        elif hz:
+            device_items.append(f"display={hz}Hz")
+    if device_items:
+        sections.append(("Device context", ", ".join(device_items)))
+
+    container_items = join_fields(
+        container,
+        (
+            "wine_version",
+            "emulator",
+            "emulator_version",
+            "graphics_driver",
+            "graphics_driver_version",
+            "dx_wrapper",
+            "dx_wrapper_version",
+            "vkd3d_version",
+            "screen_size",
+        ),
+    )
+    if container_items:
+        sections.append(("Container", ", ".join(container_items)))
+
+    report_items = join_fields(report, ("intent",))
+    for key in ("goals", "symptoms", "attached"):
+        vals = report.get(key)
+        if isinstance(vals, list) and vals:
+            report_items.append(f"{key}={','.join(str(v) for v in vals)}")
+    if report_items:
+        sections.append(("Report context", ", ".join(report_items)))
+
+    return sections
+
+
 @dataclass
 class MockArtifact:
     artifact_id: str
@@ -135,6 +212,7 @@ class MockJob:
     final_error: dict[str, Any] | None = None
     cancelled: bool = False
     is_build: bool = False
+    needs_cpu_run: bool = False
     detail_hint: str = "Analyzing game logs and configuration"
     stages: list[str] = field(default_factory=list)
 
@@ -218,6 +296,7 @@ class MockJob:
             },
             "reply": self.final_reply,
             "replies": [self.final_reply] if self.final_reply is not None else [],
+            "needs_cpu_run": self.needs_cpu_run,
             "error": None,
         }
 
@@ -243,30 +322,83 @@ class MockAgentState:
         self,
         game_name: str,
         gpu: str,
-        log_lines: int | None,
+        parts: dict[str, tuple[str | None, bytes]],
         configs: dict[str, Any] | None,
         issue_text: str | None,
+        context_sections: list[tuple[str, str]] | None = None,
+        intent: str = "",
     ) -> dict[str, Any]:
-        log_note = f"{log_lines} lines in `log.gz`" if log_lines is not None else "no gzipped Wine log attached"
+        log_note = summarize_part("log", parts["log"][1]) if "log" in parts else "no gzipped Wine log attached"
+        extra_part_notes = [
+            summarize_part(name, parts[name][1])
+            for name in ALLOWED_MULTIPART_PARTS
+            if name != "log" and name in parts
+        ]
         config_keys = ", ".join(sorted(configs.keys())[:6]) if isinstance(configs, dict) and configs else "none"
-        analysis_body = (
-            f"Mock AI Analysis for {game_name}\n"
-            f"GPU: {gpu}\n"
-            f"Log: {log_note}\n"
-            f"Config keys seen: {config_keys}\n"
-            f"Issue: {issue_text or '(not specified)'}\n"
-            "Recommendation: enable DXVK_HUD=fps to observe frame pacing on the next run.\n"
-        ).encode("utf-8")
+        sections = context_sections or []
+        is_optimize = intent == "optimize"
+
+        if is_optimize:
+            heading = f"### Mock optimization analysis for **{game_name}**"
+            recommendation = (
+                "Recommendation: enable DXVK_HUD=fps and run a 60s verification capture "
+                "with perf and container_log to evaluate frame pacing."
+            )
+            summary_line = (
+                "I prepared an optimization suggestion (`DXVK_HUD=fps`) with a 60-second "
+                "`perf` + `container_log` rerun so you can measure FPS and frame pacing. "
+            )
+            why_text = "Measure live FPS and frame pacing during the optimization rerun"
+            run_params: dict[str, Any] = {
+                "attach": ["perf", "container_log"],
+                "minSeconds": 60,
+                "instruction": "Play a representative scene for 60 seconds to capture perf telemetry and container logs.",
+            }
+        else:
+            heading = f"### Mock analysis for **{game_name}**"
+            recommendation = "Recommendation: enable DXVK_HUD=fps to observe frame pacing on the next run."
+            summary_line = "I prepared a safe diagnostic suggestion (`DXVK_HUD=fps`) so you can verify frame pacing. "
+            why_text = "Display live FPS and frame pacing during the mock diagnostic run"
+            run_params = {
+                "minSeconds": 30,
+                "instruction": "Launch the game and watch the FPS counter for 30 seconds.",
+            }
+
+        artifact_lines = [
+            f"Mock AI Analysis for {game_name}",
+            f"GPU: {gpu}",
+            f"Log: {log_note}",
+        ]
+        reply_bullets = [
+            f"- Detected GPU: `{gpu}`",
+            f"- Wine log: {log_note}",
+        ]
+        if extra_part_notes:
+            joined_parts = ", ".join(extra_part_notes)
+            artifact_lines.append(f"Additional attachments: {joined_parts}")
+            reply_bullets.append(f"- Additional attachments: {joined_parts}")
+        for label, value in sections:
+            artifact_lines.append(f"{label}: {value}")
+            reply_bullets.append(f"- {label}: `{value}`")
+        artifact_lines.extend(
+            [
+                f"Config keys seen: {config_keys}",
+                f"Issue: {issue_text or '(not specified)'}",
+                recommendation,
+            ]
+        )
+        reply_bullets.append(f"- Config keys inspected: `{config_keys}`")
+
+        analysis_body = ("\n".join(artifact_lines) + "\n").encode("utf-8")
         artifact_id = f"analysis-{uuid.uuid4().hex[:8]}.txt"
         artifact = self.register_artifact(artifact_id, "mock_analysis.txt", "text/plain; charset=utf-8", analysis_body)
         return {
             "text": (
-                f"### Mock analysis for **{game_name}**\n\n"
-                f"- Detected GPU: `{gpu}`\n"
-                f"- Wine log: {log_note}\n"
-                f"- Config keys inspected: `{config_keys}`\n\n"
-                "I prepared a safe diagnostic suggestion (`DXVK_HUD=fps`) so you can verify frame pacing. "
-                "Try replying with `files`, `patch`, `component`, or `error` to test other card types."
+                f"{heading}\n\n"
+                + "\n".join(reply_bullets)
+                + "\n\n"
+                + summary_line
+                + "Try replying with `files`, `patch`, `component`, or `error` to test other card types."
             ),
             "author_name": "Mock Cloud Agent",
             "attachments": [
@@ -285,14 +417,11 @@ class MockAgentState:
                         "op": "set",
                         "from": None,
                         "to": "fps",
-                        "why": "Display live FPS and frame pacing during the mock diagnostic run",
+                        "why": why_text,
                     }
                 ],
                 "rerun": True,
-                "run": {
-                    "minSeconds": 30,
-                    "instruction": "Launch the game and watch the FPS counter for 30 seconds.",
-                },
+                "run": run_params,
             },
         }
 
@@ -394,15 +523,18 @@ class MockAgentState:
         parts: dict[str, tuple[str | None, bytes]],
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool, str]:
         turn_type = str(payload.get("turn_type") or "message")
-        game = payload.get("game") or {}
-        device = payload.get("device") or {}
-        report = payload.get("report") or {}
-        message_text = str((payload.get("message") or {}).get("text") or "")
+        game = payload.get("game") if isinstance(payload.get("game"), dict) else {}
+        device = payload.get("device") if isinstance(payload.get("device"), dict) else {}
+        container = payload.get("container") if isinstance(payload.get("container"), dict) else {}
+        report = payload.get("report") if isinstance(payload.get("report"), dict) else {}
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+        message_text = str(message.get("text") or "")
         history = payload.get("history") or []
         game_name = str(game.get("name") or report.get("gameName") or "your game")
         gpu = str(device.get("gpu") or report.get("gpuName") or "Unknown GPU")
-        configs = report.get("configs") if isinstance(report, dict) else None
-        log_lines = count_gzip_lines(parts["log"][1]) if "log" in parts else None
+        configs = report.get("configs")
+        intent = str(report.get("intent") or "").strip().lower()
+        context_sections = format_context_sections(game, device, container, report)
 
         scenario = self.scenario
         lower = message_text.lower()
@@ -462,11 +594,24 @@ class MockAgentState:
             return self.build_component_reply(game_name), None, True, "Packaging a mock Turnip component"
 
         if scenario == "suggestion" or turn_type in {"report", "logs"}:
+            detail_hint = (
+                "Analyzing performance telemetry and container configuration"
+                if intent == "optimize"
+                else "Reading Wine logs and device telemetry"
+            )
             return (
-                self.build_suggestion_reply(game_name, gpu, log_lines, configs, report.get("issueText") or message_text),
+                self.build_suggestion_reply(
+                    game_name,
+                    gpu,
+                    parts,
+                    configs,
+                    report.get("issueText") or message_text,
+                    context_sections=context_sections,
+                    intent=intent,
+                ),
                 None,
                 False,
-                "Reading Wine logs and device telemetry",
+                detail_hint,
             )
 
         reply = {
@@ -638,11 +783,12 @@ class AiAgentHandler(BaseHTTPRequestHandler):
         parts: dict[str, tuple[str | None, bytes]] = {}
         try:
             if content_type.lower().startswith("multipart/form-data"):
-                parts = parse_multipart(content_type, raw_body)
-                if "payload" not in parts:
+                raw_parts = parse_multipart(content_type, raw_body)
+                if "payload" not in raw_parts:
                     self._send_error(HTTPStatus.BAD_REQUEST, "missing_payload", "Multipart request missing 'payload' part")
                     return
-                payload = json.loads(parts["payload"][1].decode("utf-8"))
+                payload = json.loads(raw_parts["payload"][1].decode("utf-8"))
+                parts = {name: val for name, val in raw_parts.items() if name in ALLOWED_MULTIPART_PARTS}
             else:
                 payload = json.loads(raw_body.decode("utf-8") if raw_body else "{}")
         except (ValueError, json.JSONDecodeError) as exc:
@@ -706,9 +852,18 @@ class AiAgentHandler(BaseHTTPRequestHandler):
             self._send_error(HTTPStatus.BAD_REQUEST, "invalid_request", f"Malformed JSON: {exc}")
             return
 
+        if not isinstance(body, dict):
+            self._send_error(HTTPStatus.BAD_REQUEST, "invalid_request", "Request body must be a JSON object")
+            return
+
         path = str(body.get("path") or "")
         if not path:
             self._send_error(HTTPStatus.BAD_REQUEST, "missing_path", "Field 'path' is required")
+            return
+
+        raw_size = body.get("size")
+        if isinstance(raw_size, bool) or not isinstance(raw_size, int) or raw_size < 1:
+            self._send_error(HTTPStatus.BAD_REQUEST, "invalid_request", "Field 'size' must be an integer >= 1")
             return
 
         file_id = f"file-{uuid.uuid4().hex[:12]}"
@@ -717,7 +872,7 @@ class AiAgentHandler(BaseHTTPRequestHandler):
             conversation_id=str(body.get("conversation_id") or ""),
             request_id=str(body.get("request_id") or ""),
             path=path,
-            expected_size=int(body.get("size") or 0),
+            expected_size=raw_size,
             expected_sha256=str(body.get("sha256") or "").strip().lower(),
         )
         with self.state.lock:

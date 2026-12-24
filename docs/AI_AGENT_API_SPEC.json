@@ -4,20 +4,11 @@
     "title": "GameNative BYO Cloud AI Agent API",
     "description": "Local-first handoff API between the GameNative Android APK and a user-hosted cloud AI agent server. Requires no GameNative account, registration, or paid subscription.",
     "version": "1.0.0",
-    "contact": {
-      "name": "GameNative",
-      "url": "https://github.com/GameNative"
-    }
+    "contact": { "name": "GameNative", "url": "https://github.com/GameNative" }
   },
   "servers": [
-    {
-      "url": "http://10.0.2.2:8787",
-      "description": "Local mock server (Android emulator loopback)"
-    },
-    {
-      "url": "https://your-ai-server.example.com",
-      "description": "User-hosted production AI agent server"
-    }
+    { "url": "http://10.0.2.2:8787", "description": "Local mock server (Android emulator loopback)" },
+    { "url": "https://your-ai-server.example.com", "description": "User-hosted production AI agent server" }
   ],
   "security": [
     {},
@@ -77,7 +68,22 @@
                   "perf": { "type": "string", "format": "binary", "description": "Session performance JSON (perf.json)" },
                   "logcat": { "type": "string", "format": "binary", "description": "Gzipped Android logcat (logcat.gz)" },
                   "cpu_profile": { "type": "string", "format": "binary", "description": "CPU profile JSON (cpu_profile.json)" },
-                  "exit_trace": { "type": "string", "format": "binary", "description": "Hard-exit trace text (exit_trace.txt)" }
+                  "exit_trace": { "type": "string", "format": "binary", "description": "Hard-exit trace text (exit_trace.txt)" },
+                  "container_log": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Extension. Gzipped GameNative container/launcher log (container_log.gz)"
+                  },
+                  "game_log": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Extension. Gzipped game-side log(s); tar.gz if multiple (game_log.gz)"
+                  },
+                  "dxvk_log": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Extension. Gzipped DXVK / VKD3D-Proton logs (dxvk_log.gz)"
+                  }
                 }
               }
             }
@@ -103,7 +109,8 @@
           "400": { "$ref": "#/components/responses/ErrorResponse" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "413": { "$ref": "#/components/responses/ErrorResponse" },
-          "500": { "$ref": "#/components/responses/ErrorResponse" }
+          "500": { "$ref": "#/components/responses/ErrorResponse" },
+          "503": { "$ref": "#/components/responses/ErrorResponse" }
         }
       }
     },
@@ -113,7 +120,12 @@
         "summary": "Poll status and result of an async agent job",
         "operationId": "getJob",
         "parameters": [
-          { "name": "job_id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
         ],
         "responses": {
           "200": {
@@ -135,7 +147,12 @@
         "summary": "Request cancellation of an in-flight job",
         "operationId": "cancelJob",
         "parameters": [
-          { "name": "job_id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
         ],
         "responses": {
           "200": { "description": "Cancellation accepted" },
@@ -178,8 +195,18 @@
         "summary": "Upload raw file bytes for a mock/self-hosted file slot",
         "operationId": "uploadFileBlob",
         "parameters": [
-          { "name": "file_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "X-Sha256", "in": "header", "required": false, "schema": { "type": "string" } }
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "X-Sha256",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string" }
+          }
         ],
         "requestBody": {
           "required": true,
@@ -193,7 +220,8 @@
           "200": { "description": "File uploaded" },
           "400": { "$ref": "#/components/responses/ErrorResponse" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/ErrorResponse" }
+          "404": { "$ref": "#/components/responses/ErrorResponse" },
+          "409": { "$ref": "#/components/responses/ErrorResponse" }
         }
       }
     },
@@ -203,7 +231,12 @@
         "summary": "Download an attachment, patch file, or custom component package",
         "operationId": "downloadArtifact",
         "parameters": [
-          { "name": "artifact_id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
         ],
         "responses": {
           "200": {
@@ -302,14 +335,38 @@
             "type": "object",
             "properties": {
               "app_version": { "type": "string" },
-              "features": { "type": "array", "items": { "type": "string" } }
+              "features": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
             }
           },
           "game": {
             "type": "object",
             "properties": {
               "app_id": { "type": "string", "nullable": true },
-              "name": { "type": "string" }
+              "name": { "type": "string" },
+              "store": {
+                "type": "string",
+                "enum": ["steam", "gog", "epic", "amazon", "custom"],
+                "description": "Extension. Store the game came from."
+              },
+              "store_app_id": { "type": "string", "description": "Extension. Store-native app ID." },
+              "version": { "type": "string", "description": "Extension. Human-readable game version." },
+              "build_id": {
+                "type": "string",
+                "description": "Extension. Store build identifier (Steam build ID, GOG build, Epic build version)."
+              },
+              "branch": { "type": "string", "description": "Extension. Store beta branch." },
+              "language": { "type": "string", "description": "Extension. Installed language." },
+              "executable": { "type": "string", "description": "Extension. Launch exe relative to the install dir." },
+              "launch_args": { "type": "string", "description": "Extension. User launch options." },
+              "install_size": { "type": "integer", "format": "int64", "description": "Extension. Bytes." },
+              "dlc": {
+                "type": "array",
+                "description": "Extension. Owned DLC.",
+                "items": { "$ref": "#/components/schemas/DlcItem" }
+              }
             }
           },
           "device": {
@@ -320,7 +377,21 @@
               "manufacturer": { "type": "string" },
               "soc": { "type": "string", "nullable": true },
               "gpu": { "type": "string" },
-              "android_version": { "type": "string" }
+              "android_version": { "type": "string" },
+              "api_level": { "type": "integer", "description": "Extension." },
+              "ram_mb": { "type": "integer", "description": "Extension." },
+              "abi": { "type": "string", "description": "Extension." },
+              "gpu_driver": { "type": "string", "description": "Extension. System Vulkan driver version." },
+              "vulkan_version": { "type": "string", "description": "Extension." },
+              "display": {
+                "type": "object",
+                "description": "Extension.",
+                "properties": {
+                  "width": { "type": "integer" },
+                  "height": { "type": "integer" },
+                  "refresh_hz": { "type": "number" }
+                }
+              }
             }
           },
           "message": {
@@ -330,7 +401,7 @@
               "text": { "type": "string" }
             }
           },
-          "report": { "type": "object", "nullable": true, "additionalProperties": true },
+          "report": { "$ref": "#/components/schemas/Report" },
           "history": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/HistoryItem" }
@@ -387,7 +458,8 @@
               "status": { "type": "string", "nullable": true },
               "detail": { "type": "string", "nullable": true }
             }
-          }
+          },
+          "container": { "$ref": "#/components/schemas/ContainerInfo" }
         }
       },
       "HistoryItem": {
@@ -425,9 +497,21 @@
       "DebugRunParams": {
         "type": "object",
         "properties": {
-          "winedebug": { "type": "array", "items": { "type": "string" } },
-          "env": { "type": "object", "additionalProperties": { "type": "string" } },
-          "attach": { "type": "array", "items": { "type": "string", "enum": ["logcat", "perf", "wrapper_diag", "cpu"] } },
+          "winedebug": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "attach": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["logcat", "perf", "wrapper_diag", "cpu", "log", "container_log", "game_log", "dxvk_log", "cpu_profile"]
+            }
+          },
           "minSeconds": { "type": "integer", "nullable": true },
           "instruction": { "type": "string", "nullable": true }
         }
@@ -490,7 +574,11 @@
           "summary": { "type": "string", "nullable": true },
           "rerun": { "type": "boolean" },
           "run": { "$ref": "#/components/schemas/DebugRunParams" },
-          "ops": { "type": "array", "maxItems": 8, "items": { "type": "object", "additionalProperties": true } }
+          "ops": {
+            "type": "array",
+            "maxItems": 8,
+            "items": { "type": "object", "additionalProperties": true }
+          }
         }
       },
       "ComponentCard": {
@@ -554,14 +642,14 @@
         "required": ["status"],
         "properties": {
           "job_id": { "type": "string", "nullable": true },
-          "status": {
-            "type": "string",
-            "enum": ["queued", "analysing", "building", "completed", "acknowledged", "failed"]
-          },
+          "status": { "type": "string", "enum": ["queued", "analysing", "building", "completed", "acknowledged", "failed"] },
           "progress": { "$ref": "#/components/schemas/Progress" },
           "poll_after_ms": { "type": "integer", "nullable": true },
           "reply": { "$ref": "#/components/schemas/ReplyObject" },
-          "replies": { "type": "array", "items": { "$ref": "#/components/schemas/ReplyObject" } },
+          "replies": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReplyObject" }
+          },
           "prompted": { "type": "boolean" },
           "needs_cpu_run": { "type": "boolean" },
           "error": { "$ref": "#/components/schemas/ErrorObject" }
@@ -576,7 +664,11 @@
           "progress": { "$ref": "#/components/schemas/Progress" },
           "poll_after_ms": { "type": "integer", "nullable": true },
           "reply": { "$ref": "#/components/schemas/ReplyObject" },
-          "replies": { "type": "array", "items": { "$ref": "#/components/schemas/ReplyObject" } },
+          "replies": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReplyObject" }
+          },
+          "needs_cpu_run": { "type": "boolean" },
           "error": { "$ref": "#/components/schemas/ErrorObject" }
         }
       },
@@ -587,7 +679,7 @@
           "conversation_id": { "type": "string" },
           "request_id": { "type": "string" },
           "path": { "type": "string" },
-          "size": { "type": "integer", "format": "int64" },
+          "size": { "type": "integer", "format": "int64", "minimum": 1 },
           "sha256": { "type": "string" }
         }
       },
@@ -598,8 +690,69 @@
           "file_id": { "type": "string" },
           "put_url": { "type": "string" },
           "method": { "type": "string", "default": "PUT" },
-          "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+          "headers": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
           "expires_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "DlcItem": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "installed": { "type": "boolean" },
+          "enabled": { "type": "boolean" }
+        }
+      },
+      "ContainerInfo": {
+        "type": "object",
+        "nullable": true,
+        "description": "Extension. Summary of the runtime actually used for the run. Full editable config is report.configs.",
+        "properties": {
+          "id": { "type": "string" },
+          "wine_version": { "type": "string" },
+          "emulator": { "type": "string" },
+          "emulator_version": { "type": "string" },
+          "graphics_driver": { "type": "string" },
+          "graphics_driver_version": { "type": "string" },
+          "dx_wrapper": { "type": "string" },
+          "dx_wrapper_version": { "type": "string" },
+          "vkd3d_version": { "type": "string" },
+          "screen_size": { "type": "string" }
+        }
+      },
+      "Report": {
+        "type": "object",
+        "nullable": true,
+        "additionalProperties": true,
+        "properties": {
+          "gameName": { "type": "string" },
+          "appId": { "type": "string" },
+          "configs": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Full container config snapshot (same keys targeted by suggestion changes)."
+          },
+          "issueText": { "type": "string" },
+          "intent": { "type": "string", "enum": ["fix", "optimize", "diagnose"], "description": "Extension." },
+          "goals": {
+            "type": "array",
+            "description": "Extension.",
+            "items": { "type": "string", "enum": ["stability", "performance", "frame_pacing", "battery", "thermals", "quality"] }
+          },
+          "symptoms": {
+            "type": "array",
+            "description": "Extension. Free-form; suggested values in docs.",
+            "items": { "type": "string" }
+          },
+          "attached": {
+            "type": "array",
+            "description": "Extension. Multipart part names included in this turn.",
+            "items": { "type": "string" }
+          }
         }
       }
     }

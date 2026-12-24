@@ -4,7 +4,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 
 ## Baseline preconditions
 
-- Build the debug APK (`modernDebug` for API 29+ devices/ARM64 emulators, or `legacyDebug` for API 26–28) after initializing `iq80-leveldb/upstream` and `snappy-java/upstream`.
+- Initialize `iq80-leveldb/upstream` and `snappy-java/upstream`, then build the default `legacyDebug` APK with `control-gamenative build`. The `modernDebug`, `legacyXrDebug`, and `modernXrDebug` variants are unmaintained in this fork and are built only when checking a shared-module break.
 - Set `GAMENATIVE_VERIFY_RUN_ID=<unique-id>` so scratch state (`/tmp/gamenative-verify-$GAMENATIVE_VERIFY_RUN_ID`) and evidence (`/tmp/gamenative-verify-evidence/$GAMENATIVE_VERIFY_RUN_ID`) are isolated per run.
 - Target one explicit Android device or emulator via `--device <serial>` (or `GAMENATIVE_VERIFY_DEVICE`). Never drive a shared device with another active run.
 - Put `.agents/skills/verify-gamenative/scripts/control-gamenative` on `PATH` (or invoke it by relative path).

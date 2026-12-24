@@ -11,7 +11,7 @@ LAUNCHER_ACTIVITY="app.gamenative/.MainActivityAliasDefault"
 MAIN_ACTIVITY_CLASS="app.gamenative/.MainActivity"
 REQUIRED_NDK="27.3.13750724"
 REQUIRED_CMAKE="3.22.1"
-DEFAULT_VARIANT="modern"
+DEFAULT_VARIANT="legacy"
 AI_SYSPROP="debug.gamenative.ai_server_url"
 
 RUN_ID="${GAMENATIVE_VERIFY_RUN_ID:-default}"
@@ -865,7 +865,7 @@ Usage: control-gamenative <command> [options]
 
 Commands:
   doctor       Read-only environment, APK, mock server, and device readiness check
-  build        Build a debug APK (:app:assembleModernDebug or --variant legacy)
+  build        Build a debug APK (:app:assembleLegacyDebug, or --variant legacy|modern|legacyXr|modernXr)
   launch       Install APK, clear app data, grant notifications, launch & wait for UI
   mock-server  Manage local BYO AI mock server (start|status|stop)
   layout       Dump normalized UI accessibility tree (or --find <label>)

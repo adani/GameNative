@@ -32,3 +32,12 @@ User overrides:
 - "quick", "no poteto", or "just do it" in the message always skips it.
 
 When unsure, say in one line which way you routed the task and why, and go on.
+
+## Build flavors
+
+The `legacy` flavor is the primary Android build target for this fork.
+
+- Target `legacy` by default for features, bug fixes, builds (`:app:assembleLegacyDebug` and `:app:bundleLegacyRelease`), unit tests (`:app:testLegacyDebugUnitTest`), and verification runs.
+- Treat `modern`, `legacyXr`, and `modernXr` as unmaintained in this fork. Do not add flavor-specific features, UI, resources, or routine maintenance to them.
+- Edit `modern`, `legacyXr`, or `modernXr` only when a change to shared code (`app/src/main/`, `:ubuntufs`, `:iq80-leveldb`, `:snappy-java`, or shared Gradle or test configuration) breaks compilation or a shared contract in those flavors. Keep those fixes minimal.
+- Keep the `modern`, `legacyXr`, and `modernXr` flavor definitions and source sets in place unless asked to remove them, so upstream merges stay manageable.

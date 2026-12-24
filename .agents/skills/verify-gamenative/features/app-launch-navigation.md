@@ -21,7 +21,7 @@ App launch and navigation shell takes a user from cold launch through the login 
 Preconditions:
 
 - `control-gamenative doctor --device "$DEVICE" --require-device` reports `doctor_status: OK`.
-- The debug APK is built (`modernDebug` or `legacyDebug`).
+- The debug APK is built (`legacyDebug` by default).
 - `app.gamenative` starts from cleared app data (no stored Steam/GOG/Epic/Amazon credentials).
 
 - **Cold launch.** Install, clear data, and launch GameNative. Run `control-gamenative launch --device "$DEVICE"`. The resumed activity is `app.gamenative/.MainActivity` and `control-gamenative layout --device "$DEVICE" --find "Skip login"` locates the `Skip login` button.

@@ -3,6 +3,7 @@ package app.gamenative
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.StrictMode
+import android.system.Os
 import android.util.DisplayMetrics
 import android.view.Display
 import androidx.compose.runtime.getValue
@@ -72,6 +73,9 @@ class PluviaApp : SplitCompatApplication() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+
+        // Ensure libevshim.so uses this app's sandboxed files directory before WinHandler loads it.
+        runCatching { Os.setenv("EVSHIM_BASE_PATH", filesDir.absolutePath, true) }
 
         preloadSystemLibraries()
 

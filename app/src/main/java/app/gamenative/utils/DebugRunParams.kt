@@ -12,6 +12,12 @@ data class DebugRunParams(
     val minSeconds: Int? = null,
     val instruction: String? = null,
 ) {
+    val requestsCpuProfile: Boolean
+        get() = ATTACH_CPU in attach || ATTACH_CPU_PROFILE in attach
+
+    val requestsDxvkLog: Boolean
+        get() = ATTACH_DXVK_LOG in attach
+
     val isEmpty: Boolean
         get() = winedebug.isEmpty() && env.isEmpty() && attach.isEmpty() && minSeconds == null && instruction.isNullOrBlank()
 
@@ -36,11 +42,26 @@ data class DebugRunParams(
         const val ATTACH_PERF = "perf"
         const val ATTACH_WRAPPER_DIAG = "wrapper_diag"
         const val ATTACH_CPU = "cpu"
+        const val ATTACH_LOG = "log"
+        const val ATTACH_CONTAINER_LOG = "container_log"
+        const val ATTACH_GAME_LOG = "game_log"
+        const val ATTACH_DXVK_LOG = "dxvk_log"
+        const val ATTACH_CPU_PROFILE = "cpu_profile"
 
         const val BASE_WINEDEBUG = "warn+seh,+loaddll,+process,+timestamp,+pid,+tid"
 
         val DEFAULT_ATTACH: Set<String> = linkedSetOf(ATTACH_LOGCAT, ATTACH_PERF)
-        private val ALLOWED_ATTACH = setOf(ATTACH_LOGCAT, ATTACH_PERF, ATTACH_WRAPPER_DIAG, ATTACH_CPU)
+        val ALLOWED_ATTACH: Set<String> = setOf(
+            ATTACH_LOGCAT,
+            ATTACH_PERF,
+            ATTACH_WRAPPER_DIAG,
+            ATTACH_CPU,
+            ATTACH_LOG,
+            ATTACH_CONTAINER_LOG,
+            ATTACH_GAME_LOG,
+            ATTACH_DXVK_LOG,
+            ATTACH_CPU_PROFILE,
+        )
 
         private val CHANNEL_PATTERN = Regex("^[+-]?[a-z0-9_]{1,24}$")
         private val BANNED_CHANNELS = setOf("all", "relay", "server", "heap", "snoop", "file")
@@ -91,7 +112,7 @@ data class DebugRunParams(
             run.optJSONArray("attach")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val item = arr.optString(i, "").trim().lowercase()
-                    if (item in ALLOWED_ATTACH && item !in DEFAULT_ATTACH) attach += item
+                    if (item in ALLOWED_ATTACH) attach += item
                 }
             }
             val minSeconds = if (run.has("minSeconds") && !run.isNull("minSeconds")) {
@@ -149,6 +170,10 @@ data class DebugRunParams(
                 envVars.put("WRAPPER_DIAG", "1")
                 envVars.put("WRAPPER_DIAG_APPID", appId)
                 envVars.put("WRAPPER_LOG_LEVEL", "info")
+            }
+            if (params.requestsDxvkLog) {
+                if ("DXVK_LOG_LEVEL" !in params.env) envVars.put("DXVK_LOG_LEVEL", "info")
+                if ("VKD3D_DEBUG" !in params.env) envVars.put("VKD3D_DEBUG", "warn")
             }
             params.env.forEach { (name, value) ->
                 if (name == "WINEDLLOVERRIDES") {

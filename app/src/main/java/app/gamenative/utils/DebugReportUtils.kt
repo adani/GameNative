@@ -3,9 +3,11 @@ package app.gamenative.utils
 import android.content.Context
 import android.os.Build
 import app.gamenative.BuildConfig
+import app.gamenative.api.AiAgentModels
 import app.gamenative.filedetect.GameFileDetection
 import app.gamenative.html5.diag.Html5DebugRun
 import app.gamenative.ui.screen.support.SupportComponentApplier
+import app.gamenative.ui.screen.support.SupportGameFiles
 import app.gamenative.ui.screen.support.SupportPatchApplier
 import app.gamenative.ui.screen.support.SupportSuggestionApplier
 import com.winlator.core.GPUInformation
@@ -17,7 +19,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
+import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.zip.GZIPOutputStream
 
 object DebugReportUtils {
@@ -28,7 +33,37 @@ object DebugReportUtils {
     private const val LOGCAT_FILE = "logcat.gz"
     const val CPU_PROFILE_FILE = "cpu_profile.json"
     const val EXIT_TRACE_FILE = "exit_trace.txt"
+    private const val CONTAINER_LOG_FILE = "container_log.gz"
+    private const val GAME_LOG_FILE = "game_log.gz"
+    private const val DXVK_LOG_FILE = "dxvk_log.gz"
     private const val EXIT_WINDOW_MS = 48L * 60 * 60 * 1000
+    private const val RECENT_LOG_WINDOW_MS = 2L * 60 * 60 * 1000
+    private const val MAX_PACKAGED_FILES = 8
+    private const val MAX_SCAN_DEPTH = 3
+    private const val TAR_BLOCK_SIZE = 512
+    private const val TAR_NAME_LIMIT = 100
+
+    private val CONTAINER_LINE_KEYWORDS = listOf(
+        "box64", "fex", "fexcore", "dynarec", "vulkan", "vk_", "turnip", "adreno",
+        "freedreno", "wrapper", "mesa", "zink", "vortek", "dxvk", "vkd3d", "loader",
+        "err:module", "err:ntdll", "wineboot", "esync", "fsync", "proton", "gamescope",
+        "container",
+    )
+
+    private val WELL_KNOWN_GAME_LOGS = setOf(
+        "player.log",
+        "player-prev.log",
+        "output_log.txt",
+        "crash.log",
+        "crash_log.txt",
+        "error.log",
+        "debug.log",
+        "game.log",
+        "ue4.log",
+        "cef.log",
+    )
+
+    private val UNSAFE_TAR_NAME_CHARS = Regex("""[\\:*?"<>|\u0000-\u001f\u007f]""")
 
     /** Reports built at startup from debug runs the previous process never finished (see [recoverInterruptedRuns]). */
     @Volatile
@@ -57,6 +92,17 @@ object DebugReportUtils {
     fun wineLogFile(context: Context, appId: String): File =
         File(context.getExternalFilesDir(null), "wine_logs/debug_run_$appId.log")
 
+    fun dxvkLogDir(context: Context, appId: String): File =
+        File(com.winlator.xenvironment.ImageFs.find(context).rootDir, "usr/tmp/dxvk_$appId")
+
+    fun prepareDxvkLogDir(context: Context, appId: String): File? = runCatching {
+        val dir = dxvkLogDir(context, appId)
+        if (dir.exists()) dir.deleteRecursively()
+        if (dir.mkdirs() || dir.isDirectory) dir else null
+    }.onFailure { e ->
+        Timber.w(e, "DebugReportUtils: Failed to prepare DXVK log dir for %s", appId)
+    }.getOrNull()
+
     fun headerFile(reportDir: File): File = File(reportDir, HEADER_FILE)
 
     fun logFile(reportDir: File): File = File(reportDir, LOG_FILE)
@@ -74,6 +120,24 @@ object DebugReportUtils {
 
     fun exitTraceBeside(logFile: File?): File? =
         logFile?.parentFile?.let { exitTraceFile(it) }?.takeIf { it.exists() && it.length() > 0L }
+
+    fun containerLogFile(reportDir: File): File = File(reportDir, CONTAINER_LOG_FILE)
+
+    fun gameLogFile(reportDir: File): File = File(reportDir, GAME_LOG_FILE)
+
+    fun dxvkLogFile(reportDir: File): File = File(reportDir, DXVK_LOG_FILE)
+
+    fun attachmentsIn(reportDir: File): AiAgentModels.DiagnosticAttachments =
+        AiAgentModels.DiagnosticAttachments.of(
+            AiAgentModels.DiagnosticAttachmentKind.LOG to logFile(reportDir),
+            AiAgentModels.DiagnosticAttachmentKind.CONTAINER_LOG to containerLogFile(reportDir),
+            AiAgentModels.DiagnosticAttachmentKind.GAME_LOG to gameLogFile(reportDir),
+            AiAgentModels.DiagnosticAttachmentKind.DXVK_LOG to dxvkLogFile(reportDir),
+            AiAgentModels.DiagnosticAttachmentKind.PERF to perfFile(reportDir),
+            AiAgentModels.DiagnosticAttachmentKind.CPU_PROFILE to cpuProfileFile(reportDir),
+            AiAgentModels.DiagnosticAttachmentKind.LOGCAT to logcatFile(reportDir),
+            AiAgentModels.DiagnosticAttachmentKind.EXIT_TRACE to exitTraceFile(reportDir),
+        )
 
     private fun rawLogcatFile(context: Context, appId: String): File =
         File(context.getExternalFilesDir(null), "wine_logs/debug_run_$appId.logcat")
@@ -113,17 +177,32 @@ object DebugReportUtils {
         null
     }
 
-    fun writeIssueText(reportDir: File, issueText: String): Boolean {
+    fun writeReportMetadata(
+        reportDir: File,
+        issueText: String,
+        intent: String? = null,
+        goals: List<String> = emptyList(),
+        symptoms: List<String> = emptyList(),
+    ): Boolean {
         return try {
             val header = readHeader(reportDir) ?: return false
             header.put("issueText", issueText)
+            val cleanIntent = intent?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanIntent != null) header.put("intent", cleanIntent) else header.remove("intent")
+            val cleanGoals = goals.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleanGoals.isNotEmpty()) header.put("goals", JSONArray(cleanGoals)) else header.remove("goals")
+            val cleanSymptoms = symptoms.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleanSymptoms.isNotEmpty()) header.put("symptoms", JSONArray(cleanSymptoms)) else header.remove("symptoms")
             headerFile(reportDir).writeText(header.toString())
             true
         } catch (e: Exception) {
-            Timber.e(e, "DebugReportUtils: Failed to write issue text to $reportDir")
+            Timber.e(e, "DebugReportUtils: Failed to write report metadata to $reportDir")
             false
         }
     }
+
+    fun writeIssueText(reportDir: File, issueText: String): Boolean =
+        writeReportMetadata(reportDir, issueText)
 
     fun newestReport(context: Context, appId: String): File? {
         val prefix = "${appId}_"
@@ -132,7 +211,8 @@ object DebugReportUtils {
                 dir.isDirectory &&
                     dir.name.startsWith(prefix) &&
                     dir.name.removePrefix(prefix).toLongOrNull() != null &&
-                    logFile(dir).exists()
+                    headerFile(dir).exists() &&
+                    attachmentsIn(dir).hasAny()
             }
             ?.maxByOrNull { it.name.removePrefix(prefix).toLong() }
     }
@@ -179,6 +259,7 @@ object DebugReportUtils {
         var reportDir: File? = null
         var claimedLog: File? = null
         val wineLog = wineLogFile(context, appId)
+        val dxvkDir = dxvkLogDir(context, appId)
         // a recovered run belongs to a dead process: leave any live run's sampler and logcat capture alone
         val perf = if (interrupted) null else PerfSampler.stop()
         if (!interrupted) stopLogcatCapture()
@@ -236,6 +317,12 @@ object DebugReportUtils {
                 compressLog(rawLogcat, logcatFile(dir))
             }
             rawLogcat.delete()
+
+            val nowMs = System.currentTimeMillis()
+            packageContainerLog(context, appId, header, claimedLog, dir)
+            packageDxvkLogs(context, appId, dxvkDir, nowMs, dir)
+            packageGameLogs(context, appId, dxvkDir, nowMs, dir)
+
             headerFile(dir).writeText(header.toString())
             claimedLog.delete()
             Html5DebugRun.clearSidecar(context, appId)
@@ -247,8 +334,340 @@ object DebugReportUtils {
             reportDir?.deleteRecursively()
             null
         } finally {
+            runCatching { if (dxvkDir.exists()) dxvkDir.deleteRecursively() }
             DebugRunParamsHolder.clear(appId)
         }
+    }
+
+    private fun packageContainerLog(
+        context: Context,
+        appId: String,
+        header: JSONObject,
+        claimedLog: File,
+        reportDir: File,
+    ) {
+        val temp = File(reportDir, "container_raw.log")
+        runCatching {
+            val configs = header.optJSONObject("configs")
+            temp.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+                writer.write("=== GameNative Container Boot Summary ===\n")
+                writer.write("appId=$appId\n")
+                if (configs != null) {
+                    listOf(
+                        "wineVersion",
+                        "emulator",
+                        "fexcoreVersion",
+                        "box64Version",
+                        "graphicsDriver",
+                        "graphicsDriverVersion",
+                        "graphicsDriverConfig",
+                        "dxwrapper",
+                        "dxwrapperConfig",
+                        "screenSize",
+                        "envVars",
+                    ).forEach { key ->
+                        val value = configs.optString(key, "").trim()
+                        if (value.isNotEmpty()) writer.write("$key=$value\n")
+                    }
+                }
+                header.optJSONObject("runParams")?.let { runParams ->
+                    writer.write("runParams=$runParams\n")
+                }
+                writer.write("\n=== Filtered Runtime Log ===\n")
+                if (claimedLog.isFile && claimedLog.length() > 0L) {
+                    claimedLog.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
+                        lines.forEach { line ->
+                            val lower = line.lowercase(Locale.ROOT)
+                            if (CONTAINER_LINE_KEYWORDS.any { it in lower }) {
+                                writer.write(line)
+                                writer.write("\n")
+                            }
+                        }
+                    }
+                }
+                val diagFile = runCatching { DiagnosticsLog.file(context, appId) }.getOrNull()
+                if (diagFile != null && diagFile.isFile && diagFile.length() > 0L) {
+                    writer.write("\n=== wrapper_diag ===\n")
+                    appendTailText(diagFile, writer, 2L * 1024 * 1024)
+                }
+            }
+            packageLogsToGzipOrTarGz(listOf("container.log" to temp), containerLogFile(reportDir))
+        }.onFailure { e ->
+            Timber.w(e, "DebugReportUtils: Failed to package container log for %s", appId)
+        }
+        temp.delete()
+    }
+
+    private fun appendTailText(source: File, writer: java.io.Writer, maxBytes: Long) {
+        val len = source.length()
+        if (len <= maxBytes) {
+            source.bufferedReader(StandardCharsets.UTF_8).use { it.copyTo(writer) }
+            return
+        }
+        writer.write("[... ${len - maxBytes} bytes truncated ...]\n")
+        val tail = readFileTailBytes(source, maxBytes)
+        writer.write(String(tail, StandardCharsets.UTF_8))
+    }
+
+    private fun isDxvkLogName(name: String): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        return lower == "vkd3d-proton.log" ||
+            lower.endsWith("_d3d11.log") ||
+            lower.endsWith("_d3d9.log") ||
+            lower.endsWith("_dxgi.log")
+    }
+
+    private fun packageDxvkLogs(
+        context: Context,
+        appId: String,
+        dxvkDir: File,
+        nowMs: Long,
+        reportDir: File,
+    ) {
+        runCatching {
+            val cutoff = nowMs - RECENT_LOG_WINDOW_MS
+            val seen = mutableSetOf<String>()
+            val collected = mutableListOf<Pair<String, File>>()
+            if (dxvkDir.isDirectory) {
+                dxvkDir.listFiles()
+                    ?.filter { it.isFile && it.length() > 0L }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.forEach { file ->
+                        val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                        if (seen.add(canonical)) collected += file.name to file
+                    }
+            }
+            val installRoot = runCatching { SupportGameFiles.installRoot(context, appId) }.getOrNull()
+            if (installRoot != null && installRoot.isDirectory) {
+                scanLogs(installRoot, maxDepth = 2, cutoffMs = cutoff) { file, _ ->
+                    isDxvkLogName(file.name)
+                }.forEach { file ->
+                    val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                    if (seen.add(canonical)) {
+                        val rel = runCatching { file.relativeTo(installRoot).path }.getOrDefault(file.name)
+                        collected += rel to file
+                    }
+                }
+            }
+            val bounded = collected.sortedByDescending { it.second.lastModified() }.take(MAX_PACKAGED_FILES)
+            if (bounded.isNotEmpty()) {
+                packageLogsToGzipOrTarGz(bounded, dxvkLogFile(reportDir))
+            }
+        }.onFailure { e ->
+            Timber.w(e, "DebugReportUtils: Failed to package DXVK logs for %s", appId)
+        }
+    }
+
+    private fun packageGameLogs(
+        context: Context,
+        appId: String,
+        dxvkDir: File,
+        nowMs: Long,
+        reportDir: File,
+    ) {
+        runCatching {
+            val roots = runCatching { SupportGameFiles.roots(context, appId) }.getOrNull() ?: return@runCatching
+            val cutoff = nowMs - RECENT_LOG_WINDOW_MS
+            val dxvkCanonical = runCatching { dxvkDir.canonicalPath }.getOrNull()
+            val scanRoots = buildList {
+                add("install" to roots.install)
+                roots.userHome?.let { home ->
+                    add("LocalLow" to File(home, "AppData/LocalLow"))
+                    add("Local" to File(home, "AppData/Local"))
+                    add("Roaming" to File(home, "AppData/Roaming"))
+                }
+            }
+            val seen = mutableSetOf<String>()
+            val collected = mutableListOf<Pair<String, File>>()
+            for ((label, root) in scanRoots) {
+                if (!root.isDirectory) continue
+                scanLogs(root, maxDepth = MAX_SCAN_DEPTH, cutoffMs = cutoff) { file, relPath ->
+                    if (isDxvkLogName(file.name)) return@scanLogs false
+                    val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                    if (dxvkCanonical != null && canonical.startsWith(dxvkCanonical)) return@scanLogs false
+                    val lowerName = file.name.lowercase(Locale.ROOT)
+                    val lowerRel = relPath.lowercase(Locale.ROOT).replace('\\', '/')
+                    lowerName in WELL_KNOWN_GAME_LOGS ||
+                        (lowerName.endsWith(".log") && (lowerRel.contains("/saved/logs/") || lowerRel.contains("/logs/") || lowerRel.startsWith("logs/")))
+                }.forEach { file ->
+                    val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                    if (seen.add(canonical)) {
+                        val rel = runCatching { file.relativeTo(root).path }.getOrDefault(file.name)
+                        collected += "$label/$rel" to file
+                    }
+                }
+            }
+            val bounded = collected.sortedByDescending { it.second.lastModified() }.take(MAX_PACKAGED_FILES)
+            if (bounded.isNotEmpty()) {
+                packageLogsToGzipOrTarGz(bounded, gameLogFile(reportDir))
+            }
+        }.onFailure { e ->
+            Timber.w(e, "DebugReportUtils: Failed to package game logs for %s", appId)
+        }
+    }
+
+    private fun scanLogs(
+        root: File,
+        maxDepth: Int,
+        cutoffMs: Long,
+        predicate: (file: File, relPath: String) -> Boolean,
+    ): List<File> {
+        val matches = mutableListOf<File>()
+        fun walk(dir: File, depth: Int) {
+            if (depth > maxDepth) return
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                if (child.isDirectory) {
+                    if (depth < maxDepth) walk(child, depth + 1)
+                } else if (child.isFile && child.length() > 0L && child.lastModified() >= cutoffMs) {
+                    val rel = runCatching { child.relativeTo(root).path }.getOrDefault(child.name)
+                    if (predicate(child, rel)) matches += child
+                }
+            }
+        }
+        walk(root, 0)
+        return matches
+    }
+
+    fun packageLogsToGzipOrTarGz(
+        entries: List<Pair<String, File>>,
+        destination: File,
+        maxUncompressedBytes: Long = LOG_MAX_BYTES,
+    ): Boolean {
+        val valid = entries.filter { (_, file) -> file.isFile && file.length() > 0L }
+        if (valid.isEmpty() || maxUncompressedBytes <= 0L) return false
+        destination.parentFile?.mkdirs()
+        if (valid.size == 1) {
+            compressLog(valid.single().second, destination, maxUncompressedBytes)
+            return destination.isFile && destination.length() > 0L
+        }
+
+        // Allocate budgets smallest-first so small logs stay intact and large logs keep their tails.
+        val sortedBySize = valid.mapIndexed { idx, pair -> idx to pair.second.length() }.sortedBy { it.second }
+        val allocations = LongArray(valid.size)
+        var remainingBudget = maxUncompressedBytes
+        var remainingCount = sortedBySize.size
+        for ((idx, fileSize) in sortedBySize) {
+            val share = if (remainingCount > 0) remainingBudget / remainingCount else 0L
+            val alloc = minOf(fileSize, share).coerceAtLeast(0L)
+            allocations[idx] = alloc
+            remainingBudget -= alloc
+            remainingCount--
+        }
+
+        val usedNames = mutableSetOf<String>()
+        GZIPOutputStream(destination.outputStream().buffered()).use { gzip ->
+            valid.forEachIndexed { idx, (rawName, file) ->
+                val alloc = allocations[idx]
+                if (alloc <= 0L) return@forEachIndexed
+                val safeName = uniqueTarEntryName(rawName, usedNames)
+                val payload = readTailPreservingPayload(file, alloc)
+                writeTarHeader(gzip, safeName, payload.size.toLong(), file.lastModified() / 1000L)
+                gzip.write(payload)
+                val pad = (TAR_BLOCK_SIZE - (payload.size % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE
+                if (pad > 0) gzip.write(ByteArray(pad))
+            }
+            gzip.write(ByteArray(TAR_BLOCK_SIZE * 2))
+        }
+        return destination.isFile && destination.length() > 0L
+    }
+
+    private fun readTailPreservingPayload(file: File, maxBytes: Long): ByteArray {
+        val len = file.length()
+        if (len <= maxBytes) {
+            return readFileTailBytes(file, len)
+        }
+        val marker = "[... ${len - maxBytes} bytes truncated ...]\n".toByteArray(StandardCharsets.UTF_8)
+        if (maxBytes <= marker.size + 32L) {
+            return readFileTailBytes(file, maxBytes)
+        }
+        val tailLen = maxBytes - marker.size
+        val tail = readFileTailBytes(file, tailLen)
+        return marker + tail
+    }
+
+    private fun readFileTailBytes(file: File, byteCount: Long): ByteArray {
+        val count = byteCount.coerceAtLeast(0L).toInt()
+        if (count == 0) return ByteArray(0)
+        val out = ByteArray(count)
+        RandomAccessFile(file, "r").use { raf ->
+            val len = raf.length()
+            val start = (len - count).coerceAtLeast(0L)
+            raf.seek(start)
+            var offset = 0
+            while (offset < count) {
+                val read = raf.read(out, offset, count - offset)
+                if (read <= 0) break
+                offset += read
+            }
+            return if (offset == count) out else out.copyOf(offset)
+        }
+    }
+
+    private fun sanitizeTarEntryName(rawName: String): String {
+        val segments = rawName.replace('\\', '/')
+            .trim()
+            .trimStart('/')
+            .split('/')
+            .map { seg -> seg.replace(UNSAFE_TAR_NAME_CHARS, "_").trim() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+        val joined = if (segments.isEmpty()) "log.txt" else segments.joinToString("/")
+        return truncateUtf8(joined, TAR_NAME_LIMIT)
+    }
+
+    private fun uniqueTarEntryName(rawName: String, usedNames: MutableSet<String>): String {
+        val base = sanitizeTarEntryName(rawName)
+        if (usedNames.add(base)) return base
+        val dot = base.lastIndexOf('.')
+        val stem = if (dot > 0) base.substring(0, dot) else base
+        val ext = if (dot > 0) base.substring(dot) else ""
+        var counter = 2
+        while (true) {
+            val suffix = "_$counter$ext"
+            val candidate = truncateUtf8(stem, (TAR_NAME_LIMIT - suffix.toByteArray(StandardCharsets.UTF_8).size).coerceAtLeast(1)) + suffix
+            if (usedNames.add(candidate)) return candidate
+            counter++
+        }
+    }
+
+    private fun truncateUtf8(value: String, maxBytes: Int): String {
+        val bytes = value.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size <= maxBytes) return value
+        val sb = StringBuilder()
+        var used = 0
+        for (ch in value) {
+            val len = ch.toString().toByteArray(StandardCharsets.UTF_8).size
+            if (used + len > maxBytes) break
+            sb.append(ch)
+            used += len
+        }
+        return sb.toString().ifEmpty { "log" }
+    }
+
+    private fun writeTarHeader(out: OutputStream, name: String, size: Long, mtimeSeconds: Long) {
+        val header = ByteArray(TAR_BLOCK_SIZE)
+        val nameBytes = name.toByteArray(StandardCharsets.UTF_8)
+        System.arraycopy(nameBytes, 0, header, 0, minOf(nameBytes.size, TAR_NAME_LIMIT))
+
+        fun writeAscii(offset: Int, text: String) {
+            val bytes = text.toByteArray(StandardCharsets.US_ASCII)
+            System.arraycopy(bytes, 0, header, offset, bytes.size)
+        }
+
+        writeAscii(100, "0000644\u0000")
+        writeAscii(108, "0000000\u0000")
+        writeAscii(116, "0000000\u0000")
+        writeAscii(124, String.format(Locale.US, "%011o\u0000", size.coerceAtLeast(0L)))
+        writeAscii(136, String.format(Locale.US, "%011o\u0000", mtimeSeconds.coerceAtLeast(0L)))
+        for (i in 148 until 156) header[i] = ' '.code.toByte()
+        header[156] = '0'.code.toByte()
+        writeAscii(257, "ustar\u0000")
+        writeAscii(263, "00")
+
+        var checksum = 0L
+        for (b in header) checksum += (b.toInt() and 0xFF)
+        writeAscii(148, String.format(Locale.US, "%06o\u0000 ", checksum))
+        out.write(header)
     }
 
     private suspend fun awaitStableSize(file: File) {
@@ -315,27 +734,36 @@ object DebugReportUtils {
         }
     }
 
-    private fun compressLog(source: File, destination: File) {
+    private fun compressLog(source: File, destination: File, maxBytes: Long = LOG_MAX_BYTES) {
         GZIPOutputStream(destination.outputStream().buffered()).use { out ->
             val length = source.length()
-            if (length <= LOG_MAX_BYTES) {
+            if (length <= maxBytes) {
                 source.inputStream().buffered().use { it.copyTo(out) }
             } else {
+                val marker = "\n[... ${length - maxBytes} bytes truncated ...]\n".toByteArray(StandardCharsets.UTF_8)
+                val headBudget = if (maxBytes > marker.size + 64L) minOf(LOG_HEAD_BYTES, (maxBytes - marker.size) / 8L) else 0L
+                val tailBudget = if (maxBytes > marker.size) (maxBytes - marker.size - headBudget).coerceAtLeast(0L) else maxBytes
                 RandomAccessFile(source, "r").use { raf ->
                     val buffer = ByteArray(64 * 1024)
-                    var remaining = LOG_HEAD_BYTES
-                    while (remaining > 0) {
-                        val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                        if (read <= 0) break
-                        out.write(buffer, 0, read)
-                        remaining -= read
+                    if (headBudget > 0L) {
+                        var remaining = headBudget
+                        while (remaining > 0) {
+                            val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            remaining -= read
+                        }
+                        out.write(marker)
+                    } else if (maxBytes > marker.size) {
+                        out.write(marker)
                     }
-                    out.write("\n[... ${length - LOG_MAX_BYTES} bytes truncated ...]\n".toByteArray())
-                    raf.seek(length - LOG_TAIL_BYTES)
-                    while (true) {
-                        val read = raf.read(buffer)
+                    raf.seek((length - tailBudget).coerceAtLeast(0L))
+                    var tailRemaining = tailBudget
+                    while (tailRemaining > 0) {
+                        val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), tailRemaining).toInt())
                         if (read <= 0) break
                         out.write(buffer, 0, read)
+                        tailRemaining -= read
                     }
                 }
             }

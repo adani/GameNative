@@ -4654,7 +4654,8 @@ private fun setupXEnvironment(
     if (debugRun) {
         envVars.put("WINEDEBUG", "warn+seh,+loaddll,+process,+timestamp,+pid,+tid")
         envVars.put("DXVK_LOG_LEVEL", "info")
-        envVars.put("DXVK_LOG_PATH", "none")
+        val dxvkLogDir = DebugReportUtils.prepareDxvkLogDir(context, appId)
+        envVars.put("DXVK_LOG_PATH", dxvkLogDir?.absolutePath ?: "none")
         envVars.put("VKD3D_DEBUG", "warn")
     } else if (diagnostics) {
         envVars.put("WRAPPER_DIAG", "1")
@@ -4811,7 +4812,7 @@ private fun setupXEnvironment(
         if (!envVars.has("WINEESYNC")) envVars.put("WINEESYNC", "1")
         if (debugRun) {
             DebugRunParamsHolder.get(appId)?.let { DebugRunParams.applyToDebugEnv(envVars, appId, it) }
-            PerfSampler.armCpuProfile(DebugRunParamsHolder.get(appId)?.attach?.contains(DebugRunParams.ATTACH_CPU) == true)
+            PerfSampler.armCpuProfile(DebugRunParamsHolder.get(appId)?.requestsCpuProfile == true)
         }
 
         val graphicsDriverConfig = KeyValueSet(container.getGraphicsDriverConfig())

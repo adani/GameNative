@@ -1,6 +1,8 @@
 package app.gamenative.api
 
 import android.os.SystemClock
+import app.gamenative.utils.DebugReportUtils
+import java.io.File
 import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,9 +28,67 @@ object AiAgentModels {
     const val STATUS_ACKNOWLEDGED = "acknowledged"
     const val STATUS_FAILED = "failed"
 
+    const val INTENT_FIX = "fix"
+    const val INTENT_OPTIMIZE = "optimize"
+    const val INTENT_DIAGNOSE = "diagnose"
+
+    val GOALS: List<String> = listOf("stability", "performance", "frame_pacing", "battery", "thermals", "quality")
+    val SYMPTOMS: List<String> = listOf(
+        "crash_on_start",
+        "crash_ingame",
+        "black_screen",
+        "hang",
+        "stutter",
+        "low_fps",
+        "graphics_glitch",
+        "no_audio",
+        "controller",
+        "launcher",
+        "online",
+    )
+
     const val DEFAULT_POLL_AFTER_MS = 2_000L
     const val MIN_POLL_AFTER_MS = 1_500L
     const val MAX_POLL_AFTER_MS = 15_000L
+
+    enum class DiagnosticAttachmentKind(
+        val partName: String,
+        val filename: String,
+        val mediaType: String,
+    ) {
+        LOG("log", "log.gz", "application/gzip"),
+        PERF("perf", "perf.json", "application/json"),
+        LOGCAT("logcat", "logcat.gz", "application/gzip"),
+        CPU_PROFILE("cpu_profile", DebugReportUtils.CPU_PROFILE_FILE, "application/json"),
+        EXIT_TRACE("exit_trace", DebugReportUtils.EXIT_TRACE_FILE, "text/plain"),
+        CONTAINER_LOG("container_log", "container_log.gz", "application/gzip"),
+        GAME_LOG("game_log", "game_log.gz", "application/gzip"),
+        DXVK_LOG("dxvk_log", "dxvk_log.gz", "application/gzip"),
+    }
+
+    data class DiagnosticAttachments(
+        val files: Map<DiagnosticAttachmentKind, File> = emptyMap(),
+    ) {
+        fun existing(): Map<DiagnosticAttachmentKind, File> =
+            files.filterValues { it.isFile && it.length() > 0L }
+
+        fun partNames(): List<String> = existing().keys.map { it.partName }
+
+        fun hasAny(): Boolean = existing().isNotEmpty()
+
+        companion object {
+            val EMPTY = DiagnosticAttachments()
+
+            fun of(vararg pairs: Pair<DiagnosticAttachmentKind, File?>): DiagnosticAttachments =
+                DiagnosticAttachments(
+                    buildMap {
+                        pairs.forEach { (kind, file) ->
+                            if (file != null) put(kind, file)
+                        }
+                    },
+                )
+        }
+    }
 
     data class HealthResponse(
         val ok: Boolean,
@@ -114,6 +174,62 @@ object AiAgentModels {
         }
     }
 
+    data class DlcItem(
+        val id: String,
+        val name: String? = null,
+        val installed: Boolean? = null,
+        val enabled: Boolean? = null,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("id", id)
+            if (!name.isNullOrBlank()) put("name", name)
+            if (installed != null) put("installed", installed)
+            if (enabled != null) put("enabled", enabled)
+        }
+    }
+
+    data class GameInfo(
+        val appId: String? = null,
+        val name: String,
+        val store: String? = null,
+        val storeAppId: String? = null,
+        val version: String? = null,
+        val buildId: String? = null,
+        val branch: String? = null,
+        val language: String? = null,
+        val executable: String? = null,
+        val launchArgs: String? = null,
+        val installSize: Long? = null,
+        val dlc: List<DlcItem> = emptyList(),
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            if (!appId.isNullOrBlank()) put("app_id", appId)
+            if (name.isNotBlank()) put("name", name)
+            if (!store.isNullOrBlank()) put("store", store)
+            if (!storeAppId.isNullOrBlank()) put("store_app_id", storeAppId)
+            if (!version.isNullOrBlank()) put("version", version)
+            if (!buildId.isNullOrBlank()) put("build_id", buildId)
+            if (!branch.isNullOrBlank()) put("branch", branch)
+            if (!language.isNullOrBlank()) put("language", language)
+            if (!executable.isNullOrBlank()) put("executable", executable)
+            if (!launchArgs.isNullOrBlank()) put("launch_args", launchArgs)
+            if (installSize != null && installSize > 0L) put("install_size", installSize)
+            if (dlc.isNotEmpty()) put("dlc", JSONArray().apply { dlc.forEach { put(it.toJson()) } })
+        }
+    }
+
+    data class DisplayInfo(
+        val width: Int,
+        val height: Int,
+        val refreshHz: Double? = null,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("width", width)
+            put("height", height)
+            if (refreshHz != null && refreshHz > 0.0 && refreshHz.isFinite()) put("refresh_hz", refreshHz)
+        }
+    }
+
     data class DeviceInfo(
         val name: String,
         val model: String,
@@ -121,14 +237,64 @@ object AiAgentModels {
         val soc: String?,
         val gpu: String,
         val androidVersion: String,
+        val apiLevel: Int? = null,
+        val ramMb: Int? = null,
+        val abi: String? = null,
+        val gpuDriver: String? = null,
+        val vulkanVersion: String? = null,
+        val display: DisplayInfo? = null,
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
-            put("name", name)
-            put("model", model)
-            put("manufacturer", manufacturer)
-            put("soc", soc ?: JSONObject.NULL)
-            put("gpu", gpu)
-            put("android_version", androidVersion)
+            if (name.isNotBlank()) put("name", name)
+            if (model.isNotBlank()) put("model", model)
+            if (manufacturer.isNotBlank()) put("manufacturer", manufacturer)
+            if (!soc.isNullOrBlank()) put("soc", soc)
+            if (gpu.isNotBlank()) put("gpu", gpu)
+            if (androidVersion.isNotBlank()) put("android_version", androidVersion)
+            if (apiLevel != null && apiLevel > 0) put("api_level", apiLevel)
+            if (ramMb != null && ramMb > 0) put("ram_mb", ramMb)
+            if (!abi.isNullOrBlank()) put("abi", abi)
+            if (!gpuDriver.isNullOrBlank()) put("gpu_driver", gpuDriver)
+            if (!vulkanVersion.isNullOrBlank()) put("vulkan_version", vulkanVersion)
+            if (display != null && display.width > 0 && display.height > 0) put("display", display.toJson())
+        }
+    }
+
+    data class ContainerInfo(
+        val id: String? = null,
+        val wineVersion: String? = null,
+        val emulator: String? = null,
+        val emulatorVersion: String? = null,
+        val graphicsDriver: String? = null,
+        val graphicsDriverVersion: String? = null,
+        val dxWrapper: String? = null,
+        val dxWrapperVersion: String? = null,
+        val vkd3dVersion: String? = null,
+        val screenSize: String? = null,
+    ) {
+        val isEmpty: Boolean
+            get() = id.isNullOrBlank() &&
+                wineVersion.isNullOrBlank() &&
+                emulator.isNullOrBlank() &&
+                emulatorVersion.isNullOrBlank() &&
+                graphicsDriver.isNullOrBlank() &&
+                graphicsDriverVersion.isNullOrBlank() &&
+                dxWrapper.isNullOrBlank() &&
+                dxWrapperVersion.isNullOrBlank() &&
+                vkd3dVersion.isNullOrBlank() &&
+                screenSize.isNullOrBlank()
+
+        fun toJson(): JSONObject = JSONObject().apply {
+            if (!id.isNullOrBlank()) put("id", id)
+            if (!wineVersion.isNullOrBlank()) put("wine_version", wineVersion)
+            if (!emulator.isNullOrBlank()) put("emulator", emulator)
+            if (!emulatorVersion.isNullOrBlank()) put("emulator_version", emulatorVersion)
+            if (!graphicsDriver.isNullOrBlank()) put("graphics_driver", graphicsDriver)
+            if (!graphicsDriverVersion.isNullOrBlank()) put("graphics_driver_version", graphicsDriverVersion)
+            if (!dxWrapper.isNullOrBlank()) put("dx_wrapper", dxWrapper)
+            if (!dxWrapperVersion.isNullOrBlank()) put("dx_wrapper_version", dxWrapperVersion)
+            if (!vkd3dVersion.isNullOrBlank()) put("vkd3d_version", vkd3dVersion)
+            if (!screenSize.isNullOrBlank()) put("screen_size", screenSize)
         }
     }
 
@@ -138,9 +304,9 @@ object AiAgentModels {
         val turnType: String,
         val appVersion: String,
         val features: List<String>,
-        val gameAppId: String?,
-        val gameName: String,
+        val game: GameInfo,
         val device: DeviceInfo,
+        val container: ContainerInfo? = null,
         val messageText: String? = null,
         val report: JSONObject? = null,
         val history: List<HistoryItem> = emptyList(),
@@ -159,14 +325,11 @@ object AiAgentModels {
                     put("features", JSONArray(features))
                 },
             )
-            put(
-                "game",
-                JSONObject().apply {
-                    put("app_id", gameAppId ?: JSONObject.NULL)
-                    put("name", gameName)
-                },
-            )
+            put("game", game.toJson())
             put("device", device.toJson())
+            if (container != null && !container.isEmpty) {
+                put("container", container.toJson())
+            }
             if (messageText != null) {
                 put("message", JSONObject().put("text", messageText))
             }
@@ -219,6 +382,7 @@ object AiAgentModels {
         val progress: SupportApi.Progress?,
         val pollAfterMs: Long,
         val replies: List<ReplyEnvelope>,
+        val needsCpuRun: Boolean = false,
         val error: AgentError?,
     ) {
         val isActive: Boolean
@@ -369,6 +533,7 @@ object AiAgentModels {
             progress = parseProgress(json.optJSONObject("progress")),
             pollAfterMs = clampPollAfterMs(pollRaw),
             replies = parseReplies(json, baseUrl),
+            needsCpuRun = json.optBoolean("needs_cpu_run", false),
             error = parseError(json.optJSONObject("error")),
         )
     }

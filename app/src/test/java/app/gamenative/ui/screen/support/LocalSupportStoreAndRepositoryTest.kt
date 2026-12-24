@@ -1,6 +1,8 @@
 package app.gamenative.ui.screen.support
 
 import android.app.Application
+import app.gamenative.api.AiAgentModels
+import app.gamenative.api.AiAgentTransport
 import app.gamenative.api.AiServerConfig
 import app.gamenative.api.ApiResult
 import app.gamenative.api.LocalMockAiAgentTransport
@@ -55,7 +57,10 @@ class LocalSupportStoreAndRepositoryTest {
             .put("appId", "STEAM_99")
             .put("issueText", "Game crashes on startup")
 
-        val submit = LocalSupportRepository.submitReport(report, logFile, null, null)
+        val attachments = AiAgentModels.DiagnosticAttachments.of(
+            AiAgentModels.DiagnosticAttachmentKind.LOG to logFile,
+        )
+        val submit = LocalSupportRepository.submitReport(report, attachments)
         assertTrue(submit is ApiResult.Success)
         val createdId = (submit as ApiResult.Success).data.conversation!!.id
         LocalSupportRepository.pollJobOnce(createdId)
@@ -117,5 +122,77 @@ class LocalSupportStoreAndRepositoryTest {
         // Clean up unused initial empty conversation created directly in store
         LocalSupportRepository.deleteConversation(conv.id)
         assertTrue(LocalSupportRepository.listConversations().isEmpty())
+    }
+
+    @Test
+    fun submitReportAttachesContainerAndReportAttachedAndOutcomeIncludesContext() = runBlocking {
+        val captured = mutableListOf<AiAgentModels.HandoffRequest>()
+        val recordingTransport = object : AiAgentTransport by mockTransport {
+            override suspend fun handoff(
+                payload: AiAgentModels.HandoffRequest,
+                attachments: AiAgentModels.DiagnosticAttachments,
+                onProgress: ((Float) -> Unit)?,
+            ): ApiResult<AiAgentModels.HandoffResponse> {
+                captured += payload
+                return mockTransport.handoff(payload, attachments, onProgress)
+            }
+        }
+        LocalSupportRepository.installForTest(store, recordingTransport)
+
+        val logFile = File(tempDir, "log.gz").apply { writeBytes(byteArrayOf(0x1f, 0x8b.toByte())) }
+        val containerLog = File(tempDir, "container_log.gz").apply { writeBytes(byteArrayOf(0x1f, 0x8b.toByte())) }
+        val configs = JSONObject()
+            .put("wineVersion", "proton-9.0-arm64ec")
+            .put("emulator", "FEXCore")
+            .put("fexcoreVersion", "2412")
+            .put("graphicsDriver", "turnip")
+            .put("graphicsDriverConfig", "version=turnip-25.0.0")
+            .put("dxwrapper", "dxvk")
+            .put("dxwrapperConfig", "version=dxvk-2.4.1,vkd3dVersion=vkd3d-proton-2.13")
+            .put("screenSize", "1280x720")
+            .put("executablePath", "Bin/Game.exe")
+            .put("execArgs", "-dx11")
+        val report = JSONObject()
+            .put("gameName", "RPG")
+            .put("appId", "STEAM_42")
+            .put("issueText", "Low FPS in town")
+            .put("intent", AiAgentModels.INTENT_OPTIMIZE)
+            .put("configs", configs)
+        val attachments = AiAgentModels.DiagnosticAttachments.of(
+            AiAgentModels.DiagnosticAttachmentKind.LOG to logFile,
+            AiAgentModels.DiagnosticAttachmentKind.CONTAINER_LOG to containerLog,
+        )
+
+        val res = LocalSupportRepository.submitReport(report, attachments)
+        assertTrue(res is ApiResult.Success)
+        val convId = (res as ApiResult.Success).data.conversation!!.id
+        val reportReq = captured.single()
+        assertEquals("steam", reportReq.game.store)
+        assertEquals("42", reportReq.game.storeAppId)
+        assertEquals("Bin/Game.exe", reportReq.game.executable)
+        assertEquals("-dx11", reportReq.game.launchArgs)
+        assertEquals("2412", reportReq.container?.emulatorVersion)
+        assertEquals("dxvk-2.4.1", reportReq.container?.dxWrapperVersion)
+        assertEquals("vkd3d-proton-2.13", reportReq.container?.vkd3dVersion)
+        assertEquals(listOf("log", "container_log"), reportReq.report!!.getJSONArray("attached").let { arr ->
+            List(arr.length()) { arr.getString(it) }
+        })
+        assertEquals(false, report.has("attached"))
+
+        // Verify mock reply reflects optimize intent and container
+        LocalSupportRepository.pollJobOnce(convId)
+        val replyMsg = LocalSupportRepository.getMessages(convId)!!.messages.last()
+        assertTrue(replyMsg.text.contains("optimize"))
+        assertTrue(replyMsg.text.contains("proton-9.0-arm64ec"))
+        assertTrue(replyMsg.text.contains("container_log"))
+        assertEquals(60, replyMsg.suggestion?.run?.minSeconds)
+
+        // Outcome turn must carry game and device context
+        LocalSupportRepository.setOutcome(convId, true, "Smooth now")
+        val outcomeReq = captured.last()
+        assertEquals(AiAgentModels.TURN_OUTCOME, outcomeReq.turnType)
+        assertEquals("STEAM_42", outcomeReq.game.appId)
+        assertEquals("steam", outcomeReq.game.store)
+        assertNotNull(outcomeReq.device)
     }
 }

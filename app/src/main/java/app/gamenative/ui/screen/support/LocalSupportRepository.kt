@@ -1,7 +1,6 @@
 package app.gamenative.ui.screen.support
 
 import android.content.Context
-import android.os.Build
 import androidx.annotation.VisibleForTesting
 import app.gamenative.BuildConfig
 import app.gamenative.api.AiAgentModels
@@ -11,8 +10,6 @@ import app.gamenative.api.ApiResult
 import app.gamenative.api.HttpAiAgentTransport
 import app.gamenative.api.LocalMockAiAgentTransport
 import app.gamenative.api.SupportApi
-import app.gamenative.utils.HardwareUtils
-import com.winlator.core.GPUInformation
 import java.io.File
 import java.time.Instant
 import java.util.UUID
@@ -71,21 +68,6 @@ object LocalSupportRepository {
     private fun activeTransport(): AiAgentTransport =
         transportOverride ?: if (AiServerConfig.useBuiltInMock()) mockTransport else httpTransport
 
-    private fun deviceInfo(): AiAgentModels.DeviceInfo {
-        val ctx = appContext
-        val gpu = ctx?.let { runCatching { GPUInformation.getRenderer(it) }.getOrNull() } ?: "Unknown GPU"
-        val machine = runCatching { HardwareUtils.getMachineName() }.getOrNull() ?: Build.MODEL.orEmpty()
-        val soc = runCatching { HardwareUtils.getSOCName() }.getOrNull()
-        return AiAgentModels.DeviceInfo(
-            name = machine,
-            model = Build.MODEL.orEmpty(),
-            manufacturer = Build.MANUFACTURER.orEmpty(),
-            soc = soc,
-            gpu = gpu,
-            androidVersion = Build.VERSION.RELEASE.orEmpty(),
-        )
-    }
-
     private fun historyOf(record: LocalSupportStore.LocalConversationRecord): List<AiAgentModels.HistoryItem> =
         record.messages.takeLast(HISTORY_LIMIT).map { msg ->
             AiAgentModels.HistoryItem(
@@ -104,21 +86,24 @@ object LocalSupportRepository {
         report: JSONObject? = null,
         filesContext: AiAgentModels.FilesContext? = null,
         feedback: AiAgentModels.FeedbackPayload? = null,
-    ): AiAgentModels.HandoffRequest = AiAgentModels.HandoffRequest(
-        conversationId = record.id,
-        turnId = UUID.randomUUID().toString(),
-        turnType = turnType,
-        appVersion = BuildConfig.VERSION_NAME,
-        features = SupportApi.FEATURES.split(',').filter { it.isNotBlank() },
-        gameAppId = record.appId,
-        gameName = record.game,
-        device = deviceInfo(),
-        messageText = messageText,
-        report = report,
-        history = historyOf(record),
-        filesContext = filesContext,
-        feedback = feedback,
-    )
+    ): AiAgentModels.HandoffRequest {
+        val ctx = appContext
+        return AiAgentModels.HandoffRequest(
+            conversationId = record.id,
+            turnId = UUID.randomUUID().toString(),
+            turnType = turnType,
+            appVersion = BuildConfig.VERSION_NAME,
+            features = SupportApi.FEATURES.split(',').filter { it.isNotBlank() },
+            game = AiContextCollector.gameInfo(ctx, record.appId, record.game, report),
+            device = AiContextCollector.deviceInfo(ctx),
+            container = AiContextCollector.containerInfo(ctx, record.appId, report),
+            messageText = messageText,
+            report = report,
+            history = historyOf(record),
+            filesContext = filesContext,
+            feedback = feedback,
+        )
+    }
 
     private fun appendMessage(
         record: LocalSupportStore.LocalConversationRecord,
@@ -286,9 +271,7 @@ object LocalSupportRepository {
 
     suspend fun submitReport(
         report: JSONObject,
-        logFile: File,
-        perfFile: File?,
-        logcatFile: File?,
+        attachments: AiAgentModels.DiagnosticAttachments,
         existingConversationId: String? = null,
         textOverride: String? = null,
         onProgress: ((Float) -> Unit)? = null,
@@ -300,6 +283,11 @@ object LocalSupportRepository {
         val gameName = report.optString("gameName").ifBlank { appId ?: "Game" }
         val issueText = (textOverride ?: report.optString("issueText")).trim().take(SupportApi.TEXT_MAX)
         val turnType = if (existingConversationId != null) AiAgentModels.TURN_LOGS else AiAgentModels.TURN_REPORT
+
+        val reportCopy = JSONObject(report.toString()).apply {
+            val attached = attachments.partNames()
+            if (attached.isNotEmpty()) put("attached", JSONArray(attached))
+        }
 
         val baseRecord = if (existingConversationId != null) {
             store().getRecord(existingConversationId) ?: store().createRecord(gameName, appId)
@@ -326,7 +314,7 @@ object LocalSupportRepository {
             record = withUser,
             turnType = turnType,
             messageText = issueText.ifBlank { null },
-            report = report,
+            report = reportCopy,
         )
         return executeHandoff(
             record = withUser,
@@ -334,9 +322,7 @@ object LocalSupportRepository {
             turnType = turnType,
             failedText = issueText.ifBlank { null },
             request = request,
-            logFile = logFile,
-            perfFile = perfFile,
-            logcatFile = logcatFile,
+            attachments = attachments,
             onProgress = onProgress,
         )
     }
@@ -511,9 +497,15 @@ object LocalSupportRepository {
         )
         store().saveRecord(updated)
         if (AiServerConfig.isConfigured()) {
+            val outcomeReport = if (solved) {
+                AiContextCollector.liveConfigsReport(appContext, updated.appId, updated.game)
+            } else {
+                null
+            }
             val request = buildRequest(
                 updated,
                 AiAgentModels.TURN_OUTCOME,
+                report = outcomeReport,
                 feedback = AiAgentModels.FeedbackPayload(kind = "outcome", solved = solved, note = note),
             )
             runCatching { activeTransport().handoff(request) }
@@ -655,12 +647,10 @@ object LocalSupportRepository {
         turnType: String,
         failedText: String?,
         request: AiAgentModels.HandoffRequest,
-        logFile: File? = null,
-        perfFile: File? = null,
-        logcatFile: File? = null,
+        attachments: AiAgentModels.DiagnosticAttachments = AiAgentModels.DiagnosticAttachments.EMPTY,
         onProgress: ((Float) -> Unit)? = null,
     ): ApiResult<SupportApi.Posted> = when (
-        val result = activeTransport().handoff(request, logFile, perfFile, logcatFile, onProgress)
+        val result = activeTransport().handoff(request, attachments, onProgress)
     ) {
         is ApiResult.Success -> {
             val resp = result.data

@@ -1,6 +1,7 @@
 package app.gamenative.ui.component.dialog.state
 
 import androidx.compose.runtime.saveable.mapSaver
+import app.gamenative.api.AiAgentModels
 
 data class DebugReportDialogState(
     val visible: Boolean,
@@ -12,6 +13,10 @@ data class DebugReportDialogState(
     val phase: String = PHASE_COMPOSE,
     val threadUrl: String = "",
     val preparing: Boolean = false,
+    val intent: String = AiAgentModels.INTENT_FIX,
+    val goals: List<String> = listOf("stability"),
+    val symptoms: List<String> = emptyList(),
+    val attachedParts: List<String> = emptyList(),
 ) {
     companion object {
         const val PHASE_COMPOSE = "compose"
@@ -32,6 +37,10 @@ data class DebugReportDialogState(
                     "phase" to state.phase,
                     "threadUrl" to state.threadUrl,
                     "preparing" to state.preparing,
+                    "intent" to state.intent,
+                    "goals" to ArrayList(state.goals),
+                    "symptoms" to ArrayList(state.symptoms),
+                    "attachedParts" to ArrayList(state.attachedParts),
                 )
             },
             restore = { savedMap ->
@@ -45,6 +54,10 @@ data class DebugReportDialogState(
                     phase = (savedMap["phase"] as String).let { if (it == PHASE_SENDING) PHASE_ERROR else it },
                     threadUrl = savedMap["threadUrl"] as String,
                     preparing = savedMap["preparing"] as? Boolean ?: false,
+                    intent = (savedMap["intent"] as? String)?.takeIf { it.isNotBlank() } ?: AiAgentModels.INTENT_FIX,
+                    goals = (savedMap["goals"] as? List<*>)?.filterIsInstance<String>() ?: listOf("stability"),
+                    symptoms = (savedMap["symptoms"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    attachedParts = (savedMap["attachedParts"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
                 )
             },
         )

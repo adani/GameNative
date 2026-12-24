@@ -1,7 +1,6 @@
 package app.gamenative.api
 
 import android.os.SystemClock
-import app.gamenative.utils.DebugReportUtils
 import app.gamenative.utils.executeCancellable
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -44,9 +43,7 @@ interface AiAgentTransport {
 
     suspend fun handoff(
         payload: AiAgentModels.HandoffRequest,
-        logFile: File? = null,
-        perfFile: File? = null,
-        logcatFile: File? = null,
+        attachments: AiAgentModels.DiagnosticAttachments = AiAgentModels.DiagnosticAttachments.EMPTY,
         onProgress: ((Float) -> Unit)? = null,
     ): ApiResult<AiAgentModels.HandoffResponse>
 
@@ -204,48 +201,31 @@ class HttpAiAgentTransport(
 
     override suspend fun handoff(
         payload: AiAgentModels.HandoffRequest,
-        logFile: File?,
-        perfFile: File?,
-        logcatFile: File?,
+        attachments: AiAgentModels.DiagnosticAttachments,
         onProgress: ((Float) -> Unit)?,
     ): ApiResult<AiAgentModels.HandoffResponse> {
         val baseUrl = configuredBaseUrl()
             ?: return ApiResult.HttpError(400, SupportApi.REASON_NOT_CONFIGURED)
-        val cpuProfile = DebugReportUtils.cpuProfileBeside(perfFile)
-        val exitTrace = DebugReportUtils.exitTraceBeside(logFile)
-        val hasFiles = listOfNotNull(logFile, perfFile, logcatFile, cpuProfile, exitTrace).any { it.exists() }
-        val payloadJson = payload.toJson().toString()
-        val body: RequestBody = if (hasFiles) {
+        val existingParts = attachments.existing()
+        val effectivePayload = if (payload.report != null && existingParts.isNotEmpty()) {
+            val reportCopy = JSONObject(payload.report.toString())
+                .put("attached", JSONArray(existingParts.keys.map { it.partName }))
+            payload.copy(report = reportCopy)
+        } else {
+            payload
+        }
+        val payloadJson = effectivePayload.toJson().toString()
+        val body: RequestBody = if (existingParts.isNotEmpty()) {
             val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
             builder.addFormDataPart("payload", null, payloadJson.toRequestBody(jsonType))
             var expected = payloadJson.toByteArray().size.toLong()
-            if (logFile != null && logFile.exists()) {
-                builder.addFormDataPart("log", "log.gz", logFile.asRequestBody("application/gzip".toMediaType()))
-                expected += logFile.length()
-            }
-            if (perfFile != null && perfFile.exists()) {
-                builder.addFormDataPart("perf", "perf.json", perfFile.asRequestBody("application/json".toMediaType()))
-                expected += perfFile.length()
-            }
-            if (logcatFile != null && logcatFile.exists()) {
-                builder.addFormDataPart("logcat", "logcat.gz", logcatFile.asRequestBody("application/gzip".toMediaType()))
-                expected += logcatFile.length()
-            }
-            if (cpuProfile != null && cpuProfile.exists()) {
+            existingParts.forEach { (kind, file) ->
                 builder.addFormDataPart(
-                    "cpu_profile",
-                    DebugReportUtils.CPU_PROFILE_FILE,
-                    cpuProfile.asRequestBody("application/json".toMediaType()),
+                    kind.partName,
+                    kind.filename,
+                    file.asRequestBody(kind.mediaType.toMediaType()),
                 )
-                expected += cpuProfile.length()
-            }
-            if (exitTrace != null && exitTrace.exists()) {
-                builder.addFormDataPart(
-                    "exit_trace",
-                    DebugReportUtils.EXIT_TRACE_FILE,
-                    exitTrace.asRequestBody("text/plain".toMediaType()),
-                )
-                expected += exitTrace.length()
+                expected += file.length()
             }
             val multipart = builder.build()
             if (onProgress == null) multipart else ProgressBody(multipart, onProgress, expected)
@@ -475,9 +455,7 @@ class LocalMockAiAgentTransport(
 
     override suspend fun handoff(
         payload: AiAgentModels.HandoffRequest,
-        logFile: File?,
-        perfFile: File?,
-        logcatFile: File?,
+        attachments: AiAgentModels.DiagnosticAttachments,
         onProgress: ((Float) -> Unit)?,
     ): ApiResult<AiAgentModels.HandoffResponse> {
         onProgress?.invoke(1f)
@@ -490,22 +468,26 @@ class LocalMockAiAgentTransport(
             )
         }
 
-        val gameName = payload.gameName.ifBlank { "your game" }
+        val gameName = payload.game.name.ifBlank { "your game" }
         val text = payload.messageText.orEmpty()
         val lower = text.lowercase()
         val jobId = "mock-${UUID.randomUUID().toString().take(10)}"
         val nowWall = clockMs()
         val nowElapsed = elapsedMs()
+        val attachedNames = attachments.partNames()
+        val intent = payload.report?.optString("intent")?.takeIf { it.isNotBlank() } ?: AiAgentModels.INTENT_FIX
 
         val (replyJson, errorJson, stages, detail) = buildMockOutcome(
             turnType = payload.turnType,
             gameName = gameName,
             gpu = payload.device.gpu,
+            container = payload.container,
+            intent = intent,
             text = text,
             lower = lower,
             historySize = payload.history.size,
             filesContext = payload.filesContext,
-            hasLog = logFile?.exists() == true,
+            attachedNames = attachedNames,
         )
 
         val job = MockJob(
@@ -654,11 +636,13 @@ class LocalMockAiAgentTransport(
         turnType: String,
         gameName: String,
         gpu: String,
+        container: AiAgentModels.ContainerInfo?,
+        intent: String,
         text: String,
         lower: String,
         historySize: Int,
         filesContext: AiAgentModels.FilesContext?,
-        hasLog: Boolean,
+        attachedNames: List<String>,
     ): MockPlan {
         if ("error" in lower || "fail" in lower) {
             return MockPlan(
@@ -780,17 +764,76 @@ class LocalMockAiAgentTransport(
             )
         }
         if (turnType == AiAgentModels.TURN_REPORT || turnType == AiAgentModels.TURN_LOGS) {
+            val attachedSummary = if (attachedNames.isEmpty()) "none" else attachedNames.joinToString(", ")
+            val runtimeSummary = container?.takeUnless { it.isEmpty }?.let { c ->
+                listOfNotNull(
+                    c.wineVersion?.let { "Wine `$it`" },
+                    c.emulator?.let { e -> listOfNotNull(e, c.emulatorVersion).joinToString(" ") },
+                    c.graphicsDriver?.let { d -> listOfNotNull(d, c.graphicsDriverVersion).joinToString(" ") },
+                    c.dxWrapper?.let { dx -> listOfNotNull(dx, c.dxWrapperVersion).joinToString(" ") },
+                ).joinToString(", ")
+            }?.takeIf { it.isNotEmpty() } ?: "not provided"
             val artifactId = "mock-analysis-${UUID.randomUUID().toString().take(8)}.txt"
-            val bytes = "Built-in mock analysis for $gameName (GPU: $gpu, log attached: $hasLog)\n".toByteArray()
+            val bytes = (
+                "Built-in mock analysis for $gameName " +
+                    "(intent: $intent, GPU: $gpu, runtime: $runtimeSummary, attached: $attachedSummary)\n"
+                ).toByteArray()
             artifacts[artifactId] = bytes
+            val isOptimize = intent == AiAgentModels.INTENT_OPTIMIZE
+            val suggestion = if (isOptimize) {
+                JSONObject()
+                    .put("v", 1)
+                    .put(
+                        "changes",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("key", "envVars")
+                                .put("name", "DXVK_HUD")
+                                .put("op", "set")
+                                .put("to", "fps,frametimes")
+                                .put("why", "Measure frame pacing and FPS during the optimization rerun"),
+                        ),
+                    )
+                    .put("rerun", true)
+                    .put(
+                        "run",
+                        JSONObject()
+                            .put("attach", JSONArray().put("perf").put("container_log"))
+                            .put("minSeconds", 60)
+                            .put("instruction", "Play through a demanding scene for 60 seconds to compare FPS and frame pacing."),
+                    )
+            } else {
+                JSONObject()
+                    .put("v", 1)
+                    .put(
+                        "changes",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("key", "envVars")
+                                .put("name", "DXVK_HUD")
+                                .put("op", "set")
+                                .put("to", "fps")
+                                .put("why", "Show live FPS during the mock diagnostic run"),
+                        ),
+                    )
+                    .put("rerun", true)
+                    .put("run", JSONObject().put("minSeconds", 30).put("instruction", "Run for 30 seconds."))
+            }
+            val leadLine = if (isOptimize) {
+                "Here is an optimization-focused baseline suggestion (`DXVK_HUD=fps,frametimes`) with a 60s verification run."
+            } else {
+                "Here is a safe diagnostic suggestion (`DXVK_HUD=fps`)."
+            }
             return MockPlan(
                 replyJson = JSONObject()
                     .put(
                         "text",
                         "### Built-in mock analysis for **$gameName**\n\n" +
+                            "- Intent: `$intent`\n" +
                             "- GPU: `$gpu`\n" +
-                            "- Wine log attached: `${if (hasLog) "yes" else "no"}`\n\n" +
-                            "Here is a safe diagnostic suggestion (`DXVK_HUD=fps`). " +
+                            "- Runtime: $runtimeSummary\n" +
+                            "- Attached: `$attachedSummary`\n\n" +
+                            "$leadLine " +
                             "Reply with `files`, `patch`, `component`, or `error` to test other flows.",
                     )
                     .put("author_name", "Built-in Mock Agent")
@@ -803,27 +846,10 @@ class LocalMockAiAgentTransport(
                                 .put("url", "$MOCK_BASE_URL/v1/artifacts/$artifactId"),
                         ),
                     )
-                    .put(
-                        "suggestion",
-                        JSONObject()
-                            .put("v", 1)
-                            .put(
-                                "changes",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("key", "envVars")
-                                        .put("name", "DXVK_HUD")
-                                        .put("op", "set")
-                                        .put("to", "fps")
-                                        .put("why", "Show live FPS during the mock diagnostic run"),
-                                ),
-                            )
-                            .put("rerun", true)
-                            .put("run", JSONObject().put("minSeconds", 30).put("instruction", "Run for 30 seconds.")),
-                    ),
+                    .put("suggestion", suggestion),
                 errorJson = null,
                 stages = listOf(SupportApi.STAGE_QUEUED, SupportApi.STAGE_ANALYSING),
-                detail = "Reading mock diagnostic logs",
+                detail = if (isOptimize) "Profiling mock performance data" else "Reading mock diagnostic logs",
             )
         }
         return MockPlan(

@@ -1821,14 +1821,7 @@ fun PluviaMain(
 
             val shareDebugLog: () -> Unit = {
                 val reportDir = File(debugReportState.reportDir)
-                val files = listOf(
-                    DebugReportUtils.logFile(reportDir),
-                    DebugReportUtils.perfFile(reportDir),
-                    DebugReportUtils.logcatFile(reportDir),
-                    DebugReportUtils.cpuProfileFile(reportDir),
-                    DebugReportUtils.exitTraceFile(reportDir),
-                )
-                    .filter { it.exists() }
+                val files = DebugReportUtils.attachmentsIn(reportDir).existing().values.toList()
                 if (files.isNotEmpty()) {
                     val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
                     val intent = if (uris.size == 1) {
@@ -1921,6 +1914,7 @@ fun PluviaMain(
                     withContext(Dispatchers.IO) { DebugReportUtils.newestReport(context, appId) }
                 }
                 val header = dir?.let { withContext(Dispatchers.IO) { DebugReportUtils.readHeader(it) } }
+                val attachedParts = dir?.let { withContext(Dispatchers.IO) { DebugReportUtils.attachmentsIn(it).partNames() } }.orEmpty()
                 if (debugReportState.appId != appId) return@LaunchedEffect
                 debugReportState = if (dir == null) {
                     debugReportState.copy(preparing = false, phase = DebugReportDialogState.PHASE_NO_LOG)
@@ -1930,6 +1924,7 @@ fun PluviaMain(
                         reportDir = dir.absolutePath,
                         gameName = header?.optString("gameName").takeUnless { it.isNullOrEmpty() } ?: debugReportState.gameName,
                         deviceName = header?.optString("deviceName").takeUnless { it.isNullOrEmpty() } ?: debugReportState.deviceName,
+                        attachedParts = attachedParts,
                     )
                 }
             }

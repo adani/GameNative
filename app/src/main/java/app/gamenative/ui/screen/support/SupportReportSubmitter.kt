@@ -54,17 +54,13 @@ object SupportReportSubmitter {
         if (!AiServerConfig.isConfigured()) return Outcome.NotConfigured to null
         val header: JSONObject = withContext(Dispatchers.IO) { DebugReportUtils.readHeader(dir) }
             ?: return Outcome.Failed("missing_report") to null
-        val logFile = DebugReportUtils.logFile(dir)
-        if (!logFile.exists()) return Outcome.Failed("missing_report") to null
-        val perfFile = DebugReportUtils.perfFile(dir)
-        val logcatFile = DebugReportUtils.logcatFile(dir)
+        val attachments = withContext(Dispatchers.IO) { DebugReportUtils.attachmentsIn(dir) }
+        if (!attachments.hasAny()) return Outcome.Failed("missing_report") to null
         onProgress(0f)
         val text = answer()?.trim()?.take(SupportApi.TEXT_MAX)?.ifEmpty { null }
         val result = LocalSupportRepository.submitReport(
             report = header,
-            logFile = logFile,
-            perfFile = perfFile,
-            logcatFile = logcatFile,
+            attachments = attachments,
             existingConversationId = conversationId,
             textOverride = text,
             onProgress = onProgress,
@@ -84,12 +80,17 @@ object SupportReportSubmitter {
         if (!AiServerConfig.isConfigured()) return Outcome.NotConfigured
         val dir = File(state.reportDir)
         val header: JSONObject = withContext(Dispatchers.IO) {
-            if (DebugReportUtils.writeIssueText(dir, state.issueText)) DebugReportUtils.readHeader(dir) else null
+            val saved = DebugReportUtils.writeReportMetadata(
+                reportDir = dir,
+                issueText = state.issueText,
+                intent = state.intent,
+                goals = state.goals,
+                symptoms = state.symptoms,
+            )
+            if (saved) DebugReportUtils.readHeader(dir) else null
         } ?: return Outcome.Failed("missing_report")
-        val logFile = DebugReportUtils.logFile(dir)
-        if (!logFile.exists()) return Outcome.Failed("missing_report")
-        val perfFile = DebugReportUtils.perfFile(dir)
-        val logcatFile = DebugReportUtils.logcatFile(dir)
+        val attachments = withContext(Dispatchers.IO) { DebugReportUtils.attachmentsIn(dir) }
+        if (!attachments.hasAny()) return Outcome.Failed("missing_report")
         val onProgress: (Float) -> Unit = { progress.value = it }
         progress.value = 0f
         try {
@@ -97,9 +98,7 @@ object SupportReportSubmitter {
             val text = state.issueText.trim().take(SupportApi.TEXT_MAX).ifEmpty { null }
             val result = LocalSupportRepository.submitReport(
                 report = header,
-                logFile = logFile,
-                perfFile = perfFile,
-                logcatFile = logcatFile,
+                attachments = attachments,
                 existingConversationId = target,
                 textOverride = text,
                 onProgress = onProgress,

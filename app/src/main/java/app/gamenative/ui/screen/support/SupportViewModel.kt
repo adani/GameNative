@@ -313,13 +313,16 @@ class SupportViewModel @Inject constructor(
                         chat = chat.copy(actionProblem = Problem.NO_LOGS)
                         return@launch
                     }
+                val attachments = withContext(Dispatchers.IO) { DebugReportUtils.attachmentsIn(dir) }
+                if (!attachments.hasAny()) {
+                    chat = chat.copy(actionProblem = Problem.NO_LOGS)
+                    return@launch
+                }
                 val text = draft.trim().ifEmpty { null }
                 var lastReported = 0
                 val result = LocalSupportRepository.submitReport(
                     report = header,
-                    logFile = DebugReportUtils.logFile(dir),
-                    perfFile = DebugReportUtils.perfFile(dir),
-                    logcatFile = DebugReportUtils.logcatFile(dir),
+                    attachments = attachments,
                     existingConversationId = id,
                     textOverride = text,
                 ) { progress ->

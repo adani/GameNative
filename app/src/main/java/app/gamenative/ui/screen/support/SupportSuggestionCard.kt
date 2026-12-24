@@ -39,6 +39,7 @@ import app.gamenative.api.SupportApi
 import app.gamenative.api.SupportSuggestion
 import app.gamenative.api.SuggestionConfigKeys
 import app.gamenative.ui.component.ThemedOutlinedButton
+import app.gamenative.ui.component.dialog.diagnosticPartLabelRes
 import app.gamenative.ui.component.dialog.winComponentsItemTitleRes
 import app.gamenative.ui.theme.PluviaTheme
 import app.gamenative.utils.DebugRunParams
@@ -172,9 +173,10 @@ private fun runRecordText(run: DebugRunParams): String? {
         if (run.env.isNotEmpty()) {
             add(stringResource(R.string.support_suggestion_run_env, run.env.entries.joinToString(", ") { "${it.key}=${it.value}" }))
         }
-        if (DebugRunParams.ATTACH_WRAPPER_DIAG in run.attach) {
-            add(stringResource(R.string.support_suggestion_run_wrapper_diag))
-        }
+        val attachLabels = run.attach
+            .mapNotNull { item -> diagnosticPartLabelRes(item)?.let { stringResource(it) } }
+            .distinct()
+        addAll(attachLabels)
     }
     if (parts.isEmpty()) return null
     return stringResource(R.string.support_suggestion_run_record, parts.joinToString("; "))

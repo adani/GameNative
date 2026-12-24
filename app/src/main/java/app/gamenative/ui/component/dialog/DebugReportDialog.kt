@@ -4,6 +4,7 @@ import android.view.InputDevice
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProgressIndicatorDefaults
@@ -52,12 +55,74 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.gamenative.R
+import app.gamenative.api.AiAgentModels
 import app.gamenative.ui.component.NoExtractOutlinedTextField
 import app.gamenative.ui.component.RingButton
 import app.gamenative.ui.component.RingTextButton
 import app.gamenative.ui.component.dialog.state.DebugReportDialogState
 import app.gamenative.ui.theme.PluviaTheme
 import app.gamenative.ui.theme.ThemedDialogSurface
+import app.gamenative.utils.DebugRunParams
+
+private val OPTIMIZE_GOALS = listOf("performance", "frame_pacing", "battery", "thermals", "quality")
+
+private val FIX_SYMPTOM_ORDER = listOf(
+    "crash_on_start",
+    "crash_ingame",
+    "black_screen",
+    "hang",
+    "graphics_glitch",
+    "no_audio",
+    "controller",
+    "launcher",
+    "stutter",
+    "low_fps",
+    "online",
+)
+
+private val INTENT_LABELS = listOf(
+    AiAgentModels.INTENT_FIX to R.string.debug_report_intent_fix,
+    AiAgentModels.INTENT_OPTIMIZE to R.string.debug_report_intent_optimize,
+    AiAgentModels.INTENT_DIAGNOSE to R.string.debug_report_intent_diagnose,
+)
+
+private fun symptomLabelRes(symptom: String): Int = when (symptom) {
+    "crash_on_start" -> R.string.debug_report_symptom_crash_on_start
+    "crash_ingame" -> R.string.debug_report_symptom_crash_ingame
+    "black_screen" -> R.string.debug_report_symptom_black_screen
+    "hang" -> R.string.debug_report_symptom_hang
+    "graphics_glitch" -> R.string.debug_report_symptom_graphics_glitch
+    "no_audio" -> R.string.debug_report_symptom_no_audio
+    "controller" -> R.string.debug_report_symptom_controller
+    "launcher" -> R.string.debug_report_symptom_launcher
+    "stutter" -> R.string.debug_report_symptom_stutter
+    "low_fps" -> R.string.debug_report_symptom_low_fps
+    "online" -> R.string.debug_report_symptom_online
+    else -> R.string.debug_report_intent_fix
+}
+
+private fun goalLabelRes(goal: String): Int = when (goal) {
+    "stability" -> R.string.debug_report_goal_stability
+    "performance" -> R.string.debug_report_goal_performance
+    "frame_pacing" -> R.string.debug_report_goal_frame_pacing
+    "battery" -> R.string.debug_report_goal_battery
+    "thermals" -> R.string.debug_report_goal_thermals
+    "quality" -> R.string.debug_report_goal_quality
+    else -> R.string.debug_report_goal_performance
+}
+
+internal fun diagnosticPartLabelRes(part: String): Int? = when (part) {
+    DebugRunParams.ATTACH_LOG -> R.string.debug_report_part_log
+    DebugRunParams.ATTACH_CONTAINER_LOG -> R.string.debug_report_part_container_log
+    DebugRunParams.ATTACH_GAME_LOG -> R.string.debug_report_part_game_log
+    DebugRunParams.ATTACH_DXVK_LOG -> R.string.debug_report_part_dxvk_log
+    DebugRunParams.ATTACH_PERF -> R.string.debug_report_part_perf
+    DebugRunParams.ATTACH_CPU, DebugRunParams.ATTACH_CPU_PROFILE -> R.string.debug_report_part_cpu_profile
+    DebugRunParams.ATTACH_LOGCAT -> R.string.debug_report_part_logcat
+    AiAgentModels.DiagnosticAttachmentKind.EXIT_TRACE.partName -> R.string.debug_report_part_exit_trace
+    DebugRunParams.ATTACH_WRAPPER_DIAG -> R.string.support_suggestion_run_wrapper_diag
+    else -> null
+}
 
 /** Kept for compatibility; local-first BYO AI Help always routes reports through the configured server. */
 fun debugReportUsesApp(
@@ -278,6 +343,130 @@ fun DebugReportDialog(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = PluviaTheme.colors.textMuted,
                                             modifier = Modifier.padding(start = 8.dp),
+                                        )
+                                    }
+                                }
+
+                                val chipColors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = PluviaTheme.colors.accentPurple.copy(alpha = 0.22f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                                )
+
+                                Text(
+                                    text = stringResource(R.string.debug_report_intent_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PluviaTheme.colors.textMuted,
+                                    modifier = Modifier
+                                        .align(Alignment.Start)
+                                        .padding(bottom = 4.dp),
+                                )
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    INTENT_LABELS.forEach { (intentValue, labelRes) ->
+                                        FilterChip(
+                                            selected = state.intent == intentValue,
+                                            onClick = {
+                                                val next = when (intentValue) {
+                                                    AiAgentModels.INTENT_FIX -> state.copy(
+                                                        intent = AiAgentModels.INTENT_FIX,
+                                                        goals = listOf("stability"),
+                                                    )
+                                                    AiAgentModels.INTENT_OPTIMIZE -> state.copy(
+                                                        intent = AiAgentModels.INTENT_OPTIMIZE,
+                                                        goals = listOf("performance"),
+                                                        symptoms = emptyList(),
+                                                    )
+                                                    else -> state.copy(
+                                                        intent = AiAgentModels.INTENT_DIAGNOSE,
+                                                        goals = emptyList(),
+                                                        symptoms = emptyList(),
+                                                    )
+                                                }
+                                                onStateChange(next)
+                                            },
+                                            label = { Text(stringResource(labelRes)) },
+                                            colors = chipColors,
+                                        )
+                                    }
+                                }
+
+                                if (state.intent == AiAgentModels.INTENT_FIX) {
+                                    Text(
+                                        text = stringResource(R.string.debug_report_symptoms_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = PluviaTheme.colors.textMuted,
+                                        modifier = Modifier
+                                            .align(Alignment.Start)
+                                            .padding(bottom = 4.dp),
+                                    )
+                                    FlowRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        FIX_SYMPTOM_ORDER.forEach { symptom ->
+                                            val selected = symptom in state.symptoms
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    val updated = if (selected) state.symptoms - symptom else state.symptoms + symptom
+                                                    onStateChange(state.copy(symptoms = updated))
+                                                },
+                                                label = { Text(stringResource(symptomLabelRes(symptom))) },
+                                                colors = chipColors,
+                                            )
+                                        }
+                                    }
+                                } else if (state.intent == AiAgentModels.INTENT_OPTIMIZE) {
+                                    Text(
+                                        text = stringResource(R.string.debug_report_goals_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = PluviaTheme.colors.textMuted,
+                                        modifier = Modifier
+                                            .align(Alignment.Start)
+                                            .padding(bottom = 4.dp),
+                                    )
+                                    FlowRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        OPTIMIZE_GOALS.forEach { goal ->
+                                            val selected = goal in state.goals
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    val updated = if (selected) state.goals - goal else state.goals + goal
+                                                    onStateChange(state.copy(goals = updated))
+                                                },
+                                                label = { Text(stringResource(goalLabelRes(goal))) },
+                                                colors = chipColors,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (state.attachedParts.isNotEmpty()) {
+                                    val attachedLabels = state.attachedParts
+                                        .mapNotNull { part -> diagnosticPartLabelRes(part)?.let { stringResource(it) } ?: part.takeIf { it.isNotBlank() } }
+                                        .distinct()
+                                    if (attachedLabels.isNotEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.debug_report_attached_summary, attachedLabels.joinToString(", ")),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = PluviaTheme.colors.textMuted,
+                                            modifier = Modifier
+                                                .align(Alignment.Start)
+                                                .padding(bottom = 8.dp),
                                         )
                                     }
                                 }

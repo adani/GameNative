@@ -284,6 +284,56 @@ class PackagePathRelocatorTest {
         assertTrue(freedrenoIcd.readText().contains("${rootDir.absolutePath}/usr/lib/libvulkan_freedreno.so"))
     }
 
+    @Test
+    fun relocateProtonUnixLibsPatchesAarch64AndX64NtdllThroughSymlink() {
+        val baseDir = newShortTempDir()
+        val rootDir = File(baseDir, "files/imagefs").apply { mkdirs() }
+        val sharedProton = File(baseDir, "files/imagefs_shared/proton/proton-11.0-3-arm64ec-9").apply { mkdirs() }
+        val optProtonLink = File(rootDir, "opt/proton-11.0-3-arm64ec-9")
+        optProtonLink.parentFile?.mkdirs()
+        java.nio.file.Files.createSymbolicLink(optProtonLink.toPath(), sharedProton.toPath())
+
+        val ntdllPathString = "${PackagePathRelocator.UPSTREAM_IMAGEFS_PREFIX}/"
+        val aarch64NtdllBytes = buildMinimalElf64WithPtInterp(
+            interp = "/system/bin/linker64",
+            precedingByte = 0,
+            extraCStrings = listOf(ntdllPathString, "dosdevices/z:"),
+        )
+        val x64NtdllBytes = buildMinimalElf64WithPtInterp(
+            interp = "/system/bin/linker64",
+            precedingByte = 0,
+            extraCStrings = listOf(ntdllPathString),
+        )
+        val aarch64Ntdll = File(sharedProton, "lib/wine/aarch64-unix/ntdll.so").apply {
+            parentFile?.mkdirs()
+            writeBytes(aarch64NtdllBytes)
+            setExecutable(true, false)
+        }
+        val x64Ntdll = File(sharedProton, "lib/wine/x86_64-unix/ntdll.so").apply {
+            parentFile?.mkdirs()
+            writeBytes(x64NtdllBytes)
+        }
+
+        PackagePathRelocator.relocateProtonUnixLibs(optProtonLink, rootDir)
+
+        val patchedArm = aarch64Ntdll.readBytes()
+        val patchedX64 = x64Ntdll.readBytes()
+        assertEquals(aarch64NtdllBytes.size, patchedArm.size)
+        assertEquals(x64NtdllBytes.size, patchedX64.size)
+        assertTrue(aarch64Ntdll.canExecute())
+        assertFalse(containsAscii(patchedArm, "app.gamenative"))
+        assertFalse(containsAscii(patchedX64, "app.gamenative"))
+        assertTrue(containsAscii(patchedArm, "${rootDir.absolutePath}/\u0000"))
+        assertTrue(containsAscii(patchedX64, "${rootDir.absolutePath}/\u0000"))
+        assertTrue(containsAscii(patchedArm, "dosdevices/z:\u0000"))
+
+        val stamp = File(sharedProton, ".vibegn_proton_relocated")
+        assertTrue("Expected relocation stamp in shared Proton dir", stamp.isFile)
+        val stampMtime = stamp.lastModified()
+        PackagePathRelocator.relocateProtonUnixLibs(optProtonLink, rootDir)
+        assertEquals(stampMtime, stamp.lastModified())
+    }
+
     private fun buildMinimalElf64WithPtInterp(
         interp: String,
         precedingByte: Byte,

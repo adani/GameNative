@@ -511,6 +511,7 @@ public abstract class ImageFsInstaller {
             Log.w("ImageFsInstaller", "Skipping Proton symlink; shared dir missing for " + protonVersion);
             return;
         }
+        PackagePathRelocator.relocateProtonUnixLibs(targetVersionDir, rootDir);
         File optVersionLink = new File(optDir, protonVersion);
         try {
             File desiredTarget = targetVersionDir.getCanonicalFile();

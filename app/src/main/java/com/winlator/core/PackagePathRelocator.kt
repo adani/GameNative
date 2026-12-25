@@ -65,6 +65,14 @@ object PackagePathRelocator {
         "usr/lib/arm-linux-gnueabihf/libvulkan_vortek.so",
     )
 
+    private const val PROTON_STAMP_REL_PATH = ".vibegn_proton_relocated"
+    private val PROTON_NTDLL_REL_PATHS = listOf(
+        "lib/wine/aarch64-unix/ntdll.so",
+        "lib/wine/x86_64-unix/ntdll.so",
+        "lib/aarch64-unix/ntdll.so",
+        "lib/x86_64-unix/ntdll.so",
+    )
+
     internal fun canonicalizeAndroidDataPath(path: String): String {
         val normalized = path.trimEnd('/')
         return if (normalized.startsWith("/data/user/0/")) {
@@ -199,6 +207,53 @@ object PackagePathRelocator {
         if (patched > 0) {
             Timber.i("Relocated %d graphics driver binary(ies) to %s", patched, replacement)
         }
+    }
+
+    /**
+     * Relocates hardcoded `/data/data/app.gamenative/files/imagefs/` inside Proton 10/11 `ntdll.so`
+     * (used to populate `dosdevices/z:`) to [imageFsRootDir]. Safe to call on every launch via an
+     * O(1) stamp check in the resolved Proton install directory.
+     */
+    @JvmStatic
+    @Synchronized
+    fun relocateProtonUnixLibs(protonDir: File, imageFsRootDir: File) {
+        val resolvedDir = runCatching { protonDir.canonicalFile }.getOrElse { protonDir }
+        if (!resolvedDir.isDirectory) return
+        val replacement = replacementImageFsPrefix(imageFsRootDir) ?: return
+
+        val presentLibs = PROTON_NTDLL_REL_PATHS
+            .map { rel -> rel to File(resolvedDir, rel) }
+            .filter { (_, f) -> isRegularNonSymlinkFile(f) }
+        if (presentLibs.isEmpty()) return
+
+        val stampFile = File(resolvedDir, PROTON_STAMP_REL_PATH)
+        val preStamp = protonStampValue(replacement, presentLibs)
+        if (readStamp(stampFile) == preStamp) return
+
+        val replacementBytes = replacement.toByteArray(Charsets.UTF_8)
+        var patched = 0
+        var failed = 0
+        for ((_, soFile) in presentLibs) {
+            try {
+                if (relocateBinaryOrTextFile(soFile, replacement, replacementBytes)) {
+                    patched++
+                }
+            } catch (e: Exception) {
+                failed++
+                Timber.e(e, "Failed to relocate Proton unix library %s", soFile.absolutePath)
+            }
+        }
+        if (failed == 0) {
+            writeStamp(stampFile, protonStampValue(replacement, presentLibs))
+        }
+        if (patched > 0) {
+            Timber.i("Relocated %d Proton ntdll.so binary(ies) in %s to %s", patched, resolvedDir.name, replacement)
+        }
+    }
+
+    private fun protonStampValue(replacement: String, libs: List<Pair<String, File>>): String {
+        val meta = libs.joinToString(";") { (rel, file) -> "$rel:${file.length()}:${file.lastModified()}" }
+        return "$replacement|$meta"
     }
 
     @JvmStatic

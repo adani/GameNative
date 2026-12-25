@@ -8,6 +8,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.winlator.core.FileUtils;
+import com.winlator.core.PackagePathRelocator;
 import com.winlator.core.TarCompressorUtils;
 import com.winlator.xenvironment.ImageFs;
 
@@ -241,6 +242,7 @@ public class ContentsManager {
                 || profile.type == ContentProfile.ContentType.CONTENT_TYPE_PROTON) {
             // Normalize lib directory structure: ensure lib/wine/ subdirectory exists
             normalizeWineLibraryStructure(installPath, profile);
+            PackagePathRelocator.relocateProtonUnixLibs(installPath, ImageFs.find(context).getRootDir());
 
             File binDir = new File(installPath, profile.wineBinPath);
             if (binDir.exists() && binDir.isDirectory()) {

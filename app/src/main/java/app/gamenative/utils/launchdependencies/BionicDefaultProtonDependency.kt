@@ -5,6 +5,7 @@ import app.gamenative.data.GameSource
 import app.gamenative.service.SteamService
 import app.gamenative.utils.LOADING_PROGRESS_UNKNOWN
 import com.winlator.container.Container
+import com.winlator.core.PackagePathRelocator
 import com.winlator.core.TarCompressorUtils
 import com.winlator.xenvironment.ImageFs
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +85,9 @@ object BionicDefaultProtonDependency : LaunchDependency {
                     throw IllegalStateException("Failed to extract $protonVersion from ${downloaded.absolutePath}")
                 }
             }
+        }
+        withContext(Dispatchers.IO) {
+            PackagePathRelocator.relocateProtonUnixLibs(outFile, imageFs.rootDir)
         }
     }
 }

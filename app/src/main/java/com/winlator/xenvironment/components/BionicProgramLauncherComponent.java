@@ -43,6 +43,7 @@ import com.winlator.core.envvars.EnvVars;
 import com.winlator.core.AppUtils;
 import com.winlator.core.FileUtils;
 import com.winlator.core.GPUInformation;
+import com.winlator.core.PackagePathRelocator;
 import com.winlator.core.ProcessHelper;
 import com.winlator.core.SharedComponents;
 import com.winlator.core.TarCompressorUtils;
@@ -382,6 +383,7 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             if (hdr) envVars.put("DXVK_HDR", "1");
         }
 
+        PackagePathRelocator.relocateProtonUnixLibs(new File(imageFs.getWinePath()), rootDir);
         String winePath = imageFs.getWinePath() + "/bin";
 
         Log.d("BionicProgramLauncherComponent", "WinePath is " + winePath);

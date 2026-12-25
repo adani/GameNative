@@ -4,6 +4,7 @@ import android.content.Context
 import app.gamenative.BuildConfig
 import app.gamenative.Constants
 import com.winlator.core.PackagePathRelocator
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -11,7 +12,6 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
-import java.util.concurrent.TimeUnit
 
 @Serializable
 data class UpdateInfo(
@@ -40,7 +40,8 @@ object UpdateChecker {
         try {
             // An XR build says so, and the server answers with the XR APK of the release.
             val xr = if (BuildConfig.XR_BUILD) "&xr=true" else ""
-            val url = "${Constants.Misc.UPDATE_CHECK_URL}?versionCode=${BuildConfig.VERSION_CODE}&versionName=${BuildConfig.VERSION_NAME}$xr"
+            val url = "${Constants.Misc.UPDATE_CHECK_URL}?versionCode=${BuildConfig.VERSION_CODE}" +
+                "&versionName=${BuildConfig.VERSION_NAME}$xr"
             val request = Request.Builder()
                 .url(url)
                 .build()
@@ -63,4 +64,3 @@ object UpdateChecker {
         return@withContext null
     }
 }
-

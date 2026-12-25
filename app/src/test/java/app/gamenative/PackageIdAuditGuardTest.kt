@@ -4,11 +4,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/**
- * Structural guard preventing future upstream merges from re-introducing unhandled hardcoded
- * `app.gamenative` or `com.winlator*` sandbox paths, manifest authorities/actions, or prebuilt
- * native binaries that break side-by-side `app.vibegn` installs.
- */
 class PackageIdAuditGuardTest {
 
     private val repoRoot: File by lazy {
@@ -33,17 +28,13 @@ class PackageIdAuditGuardTest {
             .forEach { file ->
                 val relPath = file.relativeTo(repoRoot).invariantSeparatorsPath
                 if (relPath in allowedRelPaths) return@forEach
-                file.readLines().forEachIndexed { idx, line ->
-                    val trimmed = line.trim()
-                    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
-                        return@forEachIndexed
+                val withoutComments = stripJavaKotlinComments(file.readText())
+                withoutComments.lines().forEachIndexed { idx, line ->
+                    if (forbiddenPathRegex.containsMatchIn(line)) {
+                        violations.add("$relPath:${idx + 1}: hardcoded sandbox path -> ${line.trim().take(120)}")
                     }
-                    val codePart = stripLineComment(line)
-                    if (forbiddenPathRegex.containsMatchIn(codePart)) {
-                        violations.add("$relPath:${idx + 1}: hardcoded sandbox path -> ${trimmed.take(120)}")
-                    }
-                    if (forbiddenAuthorityOrActionRegex.containsMatchIn(codePart)) {
-                        violations.add("$relPath:${idx + 1}: hardcoded package authority/action -> ${trimmed.take(120)}")
+                    if (forbiddenAuthorityOrActionRegex.containsMatchIn(line)) {
+                        violations.add("$relPath:${idx + 1}: hardcoded package authority/action -> ${line.trim().take(120)}")
                     }
                 }
             }
@@ -71,7 +62,6 @@ class PackageIdAuditGuardTest {
             val withoutComments = file.readText().replace(Regex("<!--[\\s\\S]*?-->"), "")
             withoutComments.lines().forEachIndexed { idx, line ->
                 if (!line.contains("app.gamenative")) return@forEachIndexed
-                // Server-registered Nexus OAuth redirect URI for client_id="gamenative".
                 if (relPath == "app/src/main/AndroidManifest.xml" &&
                     line.trim() == """android:scheme="app.gamenative" />"""
                 ) {
@@ -91,27 +81,33 @@ class PackageIdAuditGuardTest {
     @Test
     fun packagedJniLibsDoNotIntroduceUnhandledHardcodedPackageIds() {
         val auditedJniLibs = setOf(
-            // Overridden via EVSHIM_BASE_PATH pinned in BionicProgramLauncherComponent.
-            "libevshim.so",
-            // Unmaintained XR flavor only (BuildConfig.XR_BUILD).
-            "libkgslshim.so",
-            // Relocated in-place by PackagePathRelocator.prepareSteamBootstrapBinary.
-            "libsteambootstrap.so",
+            "app/src/main/jniLibs/arm64-v8a/libevshim.so",
+            "app/src/main/jniLibs/arm64-v8a/libkgslshim.so",
+            "app/src/main/jniLibs/arm64-v8a/libsteambootstrap.so",
+        )
+        val jniLibDirs = listOf(
+            File(repoRoot, "app/src/main/jniLibs/arm64-v8a"),
+            File(repoRoot, "app/src/main/jniLibs/armeabi-v7a"),
+            File(repoRoot, "app/src/legacy/jniLibs/arm64-v8a"),
+            File(repoRoot, "app/src/legacy/jniLibs/armeabi-v7a"),
         )
         val fullNeedle = "app.gamenative".toByteArray(Charsets.US_ASCII)
         val splitNeedle = "app.game".toByteArray(Charsets.US_ASCII)
         val violations = mutableListOf<String>()
 
-        File(repoRoot, "app/src/main/jniLibs/arm64-v8a").listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".so") }
-            ?.sortedBy { it.name }
-            ?.forEach { soFile ->
-                if (soFile.name in auditedJniLibs) return@forEach
-                val bytes = soFile.readBytes()
-                if (containsBytes(bytes, fullNeedle) || containsBytes(bytes, splitNeedle)) {
-                    violations.add("app/src/main/jniLibs/arm64-v8a/${soFile.name}")
+        for (dir in jniLibDirs) {
+            dir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".so") }
+                ?.sortedBy { it.name }
+                ?.forEach { soFile ->
+                    val relPath = soFile.relativeTo(repoRoot).invariantSeparatorsPath
+                    if (relPath in auditedJniLibs) return@forEach
+                    val bytes = soFile.readBytes()
+                    if (containsBytes(bytes, fullNeedle) || containsBytes(bytes, splitNeedle)) {
+                        violations.add(relPath)
+                    }
                 }
-            }
+        }
 
         assertTrue(
             "Found new prebuilt jniLib containing hardcoded app.gamenative / app.game. Audit disassembly " +
@@ -120,28 +116,78 @@ class PackageIdAuditGuardTest {
         )
     }
 
-    private fun stripLineComment(line: String): String {
+    private fun stripJavaKotlinComments(source: String): String {
+        val out = StringBuilder(source.length)
+        var i = 0
         var inString = false
-        var escaped = false
-        for (i in 0 until line.length - 1) {
-            val c = line[i]
-            if (escaped) {
-                escaped = false
-                continue
-            }
-            if (c == '\\' && inString) {
-                escaped = true
-                continue
-            }
-            if (c == '"') {
-                inString = !inString
-                continue
-            }
-            if (!inString && c == '/' && line[i + 1] == '/') {
-                return line.substring(0, i)
+        var inChar = false
+        var inLineComment = false
+        var inBlockComment = false
+        while (i < source.length) {
+            val c = source[i]
+            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            when {
+                inLineComment -> {
+                    if (c == '\n') {
+                        inLineComment = false
+                        out.append(c)
+                    }
+                    i++
+                }
+                inBlockComment -> {
+                    if (c == '*' && next == '/') {
+                        inBlockComment = false
+                        i += 2
+                    } else {
+                        if (c == '\n') out.append(c)
+                        i++
+                    }
+                }
+                inString -> {
+                    out.append(c)
+                    if (c == '\\' && i + 1 < source.length) {
+                        out.append(next)
+                        i += 2
+                    } else {
+                        if (c == '"') inString = false
+                        i++
+                    }
+                }
+                inChar -> {
+                    out.append(c)
+                    if (c == '\\' && i + 1 < source.length) {
+                        out.append(next)
+                        i += 2
+                    } else {
+                        if (c == '\'') inChar = false
+                        i++
+                    }
+                }
+                c == '/' && next == '/' -> {
+                    inLineComment = true
+                    i += 2
+                }
+                c == '/' && next == '*' -> {
+                    inBlockComment = true
+                    i += 2
+                }
+                c == '"' -> {
+                    inString = true
+                    out.append(c)
+                    i++
+                }
+                c == '\'' -> {
+                    inChar = true
+                    out.append(c)
+                    i++
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
             }
         }
-        return line
+        return out.toString()
     }
 
     private fun containsBytes(haystack: ByteArray, needle: ByteArray): Boolean {

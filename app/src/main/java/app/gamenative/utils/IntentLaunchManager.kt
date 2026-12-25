@@ -34,7 +34,11 @@ object IntentLaunchManager {
     private const val MAX_CONFIG_JSON_SIZE = 50000 // 50KB limit to prevent memory exhaustion
 
     internal fun launchLinkScheme(applicationId: String = BuildConfig.APPLICATION_ID): String =
-        if (applicationId.startsWith("app.vibegn")) URI_SCHEME_VIBEGN else URI_SCHEME_GAMENATIVE
+        if (applicationId == "app.vibegn" || applicationId.startsWith("app.vibegn.")) {
+            URI_SCHEME_VIBEGN
+        } else {
+            URI_SCHEME_GAMENATIVE
+        }
 
     fun buildLaunchLink(
         gameId: Int,

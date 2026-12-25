@@ -146,6 +146,7 @@ object PackagePathRelocator {
     }
 
     @JvmStatic
+    @Synchronized
     fun relocateRedirectLibs(rootDir: File, packageName: String) {
         val imageFsReplacement = replacementImageFsPrefix(rootDir)
         val dataReplacement = replacementDataPrefix(rootDir, packageName)
@@ -191,6 +192,7 @@ object PackagePathRelocator {
     }
 
     @JvmStatic
+    @Synchronized
     fun relocateFontsConf(rootDir: File) {
         val fontsConf = File(rootDir, "usr/etc/fonts/fonts.conf")
         if (!isRegularNonSymlinkFile(fontsConf)) return
@@ -199,6 +201,7 @@ object PackagePathRelocator {
     }
 
     @JvmStatic
+    @Synchronized
     fun relocateVulkanIcdFiles(rootDir: File) {
         val icdDir = File(rootDir, "usr/share/vulkan/icd.d")
         if (!icdDir.isDirectory || Files.isSymbolicLink(icdDir.toPath())) return
@@ -215,6 +218,7 @@ object PackagePathRelocator {
     }
 
     @JvmStatic
+    @Synchronized
     fun relocateGraphicsDriverFiles(rootDir: File) {
         relocateVulkanIcdFiles(rootDir)
         val replacement = replacementImageFsPrefix(rootDir) ?: return
@@ -314,7 +318,7 @@ object PackagePathRelocator {
         }
 
         destDir.mkdirs()
-        val tmp = File(destDir, "$STEAM_BOOTSTRAP_BIN.reloc")
+        val tmp = File.createTempFile("$STEAM_BOOTSTRAP_BIN.", ".reloc", destDir)
         return try {
             tmp.writeBytes(bytes)
             tmp.setReadable(true, false)
@@ -336,12 +340,10 @@ object PackagePathRelocator {
     }
 
     /**
-     * Patches the hardcoded `app.gamenative` package ID inside `libsteambootstrap.so`:
-     * - Contiguous exact C-string `app.gamenative` if present (package <= 14 UTF-8 bytes).
-     * - Split ARM64 `.rodata` literal pool (`"app.game"` + live instructions + `"nati\0\0\0\0"`,
-     *   followed at runtime by an immediate `"ve"` at offset 12), leaving all bytes between the two
-     *   literal slots untouched. Requires package <= 11 UTF-8 bytes so the NUL terminator lands
-     *   before offset 12's immediate `"ve"`.
+     * Prebuilt `libsteambootstrap.so` constructs `"app.gamenative"` on the stack from split ARM64
+     * literal slots (`"app.game"` + live instructions + `"nati\0\0\0\0"`) plus an immediate `"ve"`
+     * written at offset 12. Leaving bytes between the slots untouched requires package <= 11 UTF-8
+     * bytes so the NUL terminator lands before offset 12.
      */
     internal fun relocateSteamBootstrapBytes(bytes: ByteArray, packageName: String): Int {
         val pkgBytes = replacementPackageName(packageName)?.toByteArray(Charsets.UTF_8) ?: return 0
@@ -386,6 +388,7 @@ object PackagePathRelocator {
     }
 
     @JvmStatic
+    @Synchronized
     fun relocateGlibcBox64(rootDir: File) {
         val replacement = replacementImageFsPrefix(rootDir) ?: return
         val replacementBytes = replacement.toByteArray(Charsets.UTF_8)
@@ -523,8 +526,6 @@ object PackagePathRelocator {
             return false
         }
 
-        // Non-ELF files without NUL bytes are scripts, linker scripts, pkg-config, or config files.
-        // Skip binary archives (such as static `.a` ar archives) that contain NUL bytes.
         if (bytes.any { it == 0.toByte() }) return false
         val originalText = bytes.toString(Charsets.UTF_8)
         val updatedText = originalText.replace(UPSTREAM_IMAGEFS_PREFIX, replacement)
@@ -652,11 +653,6 @@ object PackagePathRelocator {
         return count
     }
 
-    /**
-     * Rewrites all valid occurrences of [oldPrefix] inside NUL-terminated C-strings (including
-     * `KEY=/path`, `PATH1:PATH2`, and standalone `/path/...` literals), shifting tail bytes left
-     * and NUL-padding the freed bytes up to the original NUL terminator.
-     */
     internal fun replacePrefixInCStringsInPlace(
         bytes: ByteArray,
         oldPrefix: ByteArray,
@@ -761,7 +757,7 @@ object PackagePathRelocator {
     internal fun writeAtomically(target: File, bytes: ByteArray) {
         val wasExecutable = target.canExecute()
         val parent = target.parentFile ?: error("Missing parent directory for ${target.absolutePath}")
-        val tmp = File(parent, "${target.name}.reloc")
+        val tmp = File.createTempFile("${target.name}.", ".reloc", parent)
         try {
             tmp.writeBytes(bytes)
             tmp.setReadable(true, false)

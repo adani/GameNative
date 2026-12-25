@@ -342,8 +342,6 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
 
         EnvVars envVars = new EnvVars();
 
-        // Point libevshim at this app's sandboxed files directory for side-by-side installs
-        envVars.put("EVSHIM_BASE_PATH", context.getFilesDir().getAbsolutePath());
         // Use the ControllerManager's dynamic count for the environment variable
         envVars.put("EVSHIM_MAX_PLAYERS", String.valueOf(MAX_PLAYERS));
         if (true) {
@@ -490,7 +488,6 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             envVars.putAll(this.envVars);
             envVars.put("GST_PLUGIN_FEATURE_RANK", gstFeatureRank(this.envVars.get("GST_PLUGIN_FEATURE_RANK")));
         }
-        // Keep libevshim pinned to this app's sandbox even if imported container envVars set a stale path.
         envVars.put("EVSHIM_BASE_PATH", context.getFilesDir().getAbsolutePath());
 
         // Code-map capture (input for offline code caches, uploaded after exit) is decided here, after

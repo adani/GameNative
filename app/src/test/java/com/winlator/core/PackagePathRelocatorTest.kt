@@ -66,7 +66,6 @@ class PackagePathRelocatorTest {
         assertTrue(containsAscii(patchedRedirect, "LD_PRELOAD=${rootDir.absolutePath}/libpluviagoldberg.so\u0000"))
         assertTrue(containsAscii(patchedRedirect, "${baseDir.absolutePath}/cache/ffp_stats.%d\u0000"))
 
-        // Second call is idempotent.
         PackagePathRelocator.relocateRedirectLibs(rootDir, "app.vibegn")
         assertTrue(patchedRedirect.contentEquals(libredirect.readBytes()))
         assertTrue(patchedBionic.contentEquals(libredirectBionic.readBytes()))
@@ -99,7 +98,6 @@ class PackagePathRelocatorTest {
         val baseDir = newShortTempDir()
         val rootDir = File(baseDir, "files/imagefs").apply { mkdirs() }
 
-        // 1. ELF64 binary whose PT_INTERP is immediately preceded by a non-zero byte (like usr/bin/makedb).
         val elf64Interp = "${PackagePathRelocator.UPSTREAM_IMAGEFS_PREFIX}/usr/lib/ld-linux-aarch64.so.1"
         val elf64Bytes = buildMinimalElf64WithPtInterp(
             interp = elf64Interp,
@@ -115,7 +113,6 @@ class PackagePathRelocatorTest {
             setExecutable(true, false)
         }
 
-        // 2. ELF32 binary whose PT_INTERP is preceded by a non-zero byte (like usr/bin/getconf32).
         val elf32Interp = "${PackagePathRelocator.UPSTREAM_IMAGEFS_PREFIX}/usr/lib32/ld-linux-armhf.so.3"
         val elf32Bytes = buildMinimalElf32WithPtInterp(elf32Interp, precedingByte = '^'.code.toByte())
         val elf32File = File(rootDir, "usr/bin/getconf32").apply {
@@ -123,7 +120,6 @@ class PackagePathRelocatorTest {
             setExecutable(true, false)
         }
 
-        // 3. Text linker script and shell script.
         val linkerScript = File(rootDir, "usr/lib/libc.so").apply {
             parentFile?.mkdirs()
             writeText(
@@ -137,13 +133,11 @@ class PackagePathRelocatorTest {
             setExecutable(true, false)
         }
 
-        // 4. fonts.conf with legacy com.winlator prefix.
         val fontsConf = File(rootDir, "usr/etc/fonts/fonts.conf").apply {
             parentFile?.mkdirs()
             writeText("<fontconfig><dir>/data/data/com.winlator/files/imagefs/usr/share/fonts</dir></fontconfig>\n")
         }
 
-        // 5. File inside home/ must NEVER be touched.
         val homeFile = File(rootDir, "home/xuser/user_note.txt").apply {
             parentFile?.mkdirs()
             writeText("${PackagePathRelocator.UPSTREAM_IMAGEFS_PREFIX}/untouched\n")
@@ -187,8 +181,11 @@ class PackagePathRelocatorTest {
         )
         assertEquals("${PackagePathRelocator.UPSTREAM_IMAGEFS_PREFIX}/untouched\n", homeFile.readText())
 
-        // Subsequent ensure call hits the O(1) stamp and preserves bytes identically.
+        val glibcStamp = File(rootDir, ".winlator/.vibegn_glibc_relocated")
+        assertTrue(glibcStamp.isFile)
+        val stampMtime = glibcStamp.lastModified()
         PackagePathRelocator.ensureGlibcImageFsRelocated(rootDir, "app.vibegn")
+        assertEquals(stampMtime, glibcStamp.lastModified())
         assertTrue(patched64.contentEquals(elf64File.readBytes()))
     }
 
@@ -275,7 +272,6 @@ class PackagePathRelocatorTest {
         assertFalse(wrapperIcd.readText().contains("com.winlator.cmod"))
         assertTrue(wrapperIcd.readText().contains("${rootDir.absolutePath}/usr/lib/libvulkan_wrapper.so"))
 
-        // Older Turnip ICD JSONs embed /data/data/com.winlator/files/imagefs.
         val turnip251Asset = locateRepoFile("app/src/legacy/assets/graphics_driver/turnip-25.1.0.tzst")
         assertTrue(TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, turnip251Asset, rootDir))
         assertTrue(freedrenoIcd.readText().contains("com.winlator"))
@@ -341,13 +337,9 @@ class PackagePathRelocatorTest {
         val sourceBin = locateRepoFile("app/src/main/jniLibs/arm64-v8a/libsteambootstrap.so")
         val origBytes = sourceBin.readBytes()
 
-        // Upstream package returns original binary directly without copying.
         assertEquals(sourceBin, PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.gamenative"))
-
-        // 12+ byte package cannot terminate before immediate "ve" at stack offset 12, so falls back cleanly.
         assertEquals(sourceBin, PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.vibegn.gold"))
 
-        // Relocate for app.vibegn (10 bytes <= 11-byte split-literal limit).
         val relocated = PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.vibegn")
         assertTrue(relocated != sourceBin)
         assertTrue(relocated.isFile)
@@ -356,24 +348,20 @@ class PackagePathRelocatorTest {
         val patched = relocated.readBytes()
         assertEquals(origBytes.size, patched.size)
 
-        // Verify exact split-literal offsets 0x11c0 ("app.vibe") and 0x11d0 ("gn\0\0").
         assertEquals("app.vibe", patched.copyOfRange(0x11c0, 0x11c8).toString(Charsets.US_ASCII))
         assertTrue(
             "Expected gn\\0\\0 at 0x11d0",
             byteArrayOf('g'.code.toByte(), 'n'.code.toByte(), 0, 0).contentEquals(patched.copyOfRange(0x11d0, 0x11d4)),
         )
-        // Bytes 0x11c8..0x11cf are live ARM64 instructions (mov w0, #0x10; ret) and MUST be preserved identically.
         assertTrue(
             "Live ARM64 instructions between split literal slots were altered",
             origBytes.copyOfRange(0x11c8, 0x11d0).contentEquals(patched.copyOfRange(0x11c8, 0x11d0)),
         )
-        // Every byte outside the two patched slots (0x11c0..0x11c7 and 0x11d0..0x11d3) must be identical.
         for (i in origBytes.indices) {
             if (i in 0x11c0 until 0x11c8 || i in 0x11d0 until 0x11d4) continue
             assertEquals("Unexpected byte mutation at offset 0x${i.toString(16)}", origBytes[i], patched[i])
         }
 
-        // Cached copy is reused on second call without rewriting.
         val cachedMtime = relocated.lastModified()
         val second = PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.vibegn")
         assertEquals(relocated, second)
@@ -387,7 +375,7 @@ class PackagePathRelocatorTest {
     ): ByteArray {
         val phOff = 64
         val phEntSize = 56
-        val interpOffset = phOff + phEntSize + 1 // +1 so precedingByte sits directly before PT_INTERP
+        val interpOffset = phOff + phEntSize + 1
         val interpBytes = (interp + "\u0000").toByteArray(Charsets.US_ASCII)
 
         val tail = ByteArrayOutputStream()
@@ -405,14 +393,13 @@ class PackagePathRelocatorTest {
         bytes[1] = 'E'.code.toByte()
         bytes[2] = 'L'.code.toByte()
         bytes[3] = 'F'.code.toByte()
-        bytes[4] = 2 // ELFCLASS64
-        bytes[5] = 1 // ELFDATA2LSB
+        bytes[4] = ELF_CLASS_64
+        bytes[5] = ELF_DATA_LSB
         buf.putLong(32, phOff.toLong())
         buf.putShort(54, phEntSize.toShort())
         buf.putShort(56, 1.toShort())
 
-        // Program header: PT_INTERP (3)
-        buf.putInt(phOff, 3)
+        buf.putInt(phOff, ELF_PT_INTERP)
         buf.putLong(phOff + 8, interpOffset.toLong())
         buf.putLong(phOff + 32, interpBytes.size.toLong())
 
@@ -433,19 +420,26 @@ class PackagePathRelocatorTest {
         bytes[1] = 'E'.code.toByte()
         bytes[2] = 'L'.code.toByte()
         bytes[3] = 'F'.code.toByte()
-        bytes[4] = 1 // ELFCLASS32
-        bytes[5] = 1 // ELFDATA2LSB
+        bytes[4] = ELF_CLASS_32
+        bytes[5] = ELF_DATA_LSB
         buf.putInt(28, phOff)
         buf.putShort(42, phEntSize.toShort())
         buf.putShort(44, 1.toShort())
 
-        buf.putInt(phOff, 3) // PT_INTERP
+        buf.putInt(phOff, ELF_PT_INTERP)
         buf.putInt(phOff + 4, interpOffset)
         buf.putInt(phOff + 16, interpBytes.size)
 
         bytes[interpOffset - 1] = precedingByte
         System.arraycopy(interpBytes, 0, bytes, interpOffset, interpBytes.size)
         return bytes
+    }
+
+    companion object {
+        private const val ELF_CLASS_32: Byte = 1
+        private const val ELF_CLASS_64: Byte = 2
+        private const val ELF_DATA_LSB: Byte = 1
+        private const val ELF_PT_INTERP = 3
     }
 
     private fun locateRepoFile(relPath: String): File {

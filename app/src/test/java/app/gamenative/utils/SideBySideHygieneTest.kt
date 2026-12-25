@@ -131,6 +131,7 @@ class SideBySideHygieneTest {
     fun intentLaunchManagerBuildsVibegnLinksAndAcceptsBothSchemesAndRelocatesConfigEnvVars() {
         assertEquals("vibegn", IntentLaunchManager.launchLinkScheme("app.vibegn"))
         assertEquals("vibegn", IntentLaunchManager.launchLinkScheme("app.vibegn.gold"))
+        assertEquals("gamenative", IntentLaunchManager.launchLinkScheme("app.vibegnfoo"))
         assertEquals("gamenative", IntentLaunchManager.launchLinkScheme("app.gamenative"))
         assertEquals(
             "vibegn://run?appid=730&gamesource=STEAM",

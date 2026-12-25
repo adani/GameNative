@@ -6,6 +6,7 @@ import android.system.Os
 import android.system.OsConstants
 import app.gamenative.service.SteamOverlayClient
 import com.winlator.core.PackagePathRelocator
+import timber.log.Timber
 import java.io.File
 
 object SteamBootstrap {
@@ -140,38 +141,34 @@ object SteamBootstrap {
 
         val logFile = File(cfg.context.cacheDir, "sb_host.log")
 
-        fun buildProcess(command: List<String>): ProcessBuilder = ProcessBuilder(command).apply {
-            redirectErrorStream(true)
-            redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
-            environment().apply {
-                put("HOME", cfg.home)
-                put("Steam3Master", cfg.master)
-                put("SteamClientService", cfg.clientService)
-                put("SB_OVERLAY_SOCKET", SteamOverlayClient.SOCKET_NAME)
-                for ((k, v) in cfg.extraEnv) put(k, v)
-                cfg.account?.let { put("SB_ACCOUNT", it) }
-                cfg.refreshToken?.let { put("SB_REFRESH_TOKEN", it) }
-                if (cfg.steamId64 != 0L) put("SB_STEAMID64", cfg.steamId64.toString())
-            }
-        }
+        fun startCommand(command: List<String>): Process? = runCatching {
+            ProcessBuilder(command).apply {
+                redirectErrorStream(true)
+                redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
+                environment().apply {
+                    put("HOME", cfg.home)
+                    put("Steam3Master", cfg.master)
+                    put("SteamClientService", cfg.clientService)
+                    for ((k, v) in cfg.extraEnv) put(k, v)
+                    put("SB_OVERLAY_SOCKET", SteamOverlayClient.SOCKET_NAME)
+                    cfg.account?.let { put("SB_ACCOUNT", it) }
+                    cfg.refreshToken?.let { put("SB_REFRESH_TOKEN", it) }
+                    if (cfg.steamId64 != 0L) put("SB_STEAMID64", cfg.steamId64.toString())
+                }
+            }.start()
+        }.onFailure {
+            Timber.w(it, "SteamBootstrap failed to start command %s", command.firstOrNull())
+        }.getOrNull()
 
         val args = listOf(appId.toString(), cfg.libPath, readyFile.absolutePath)
-        val proc = runCatching { buildProcess(listOf(hostBin.absolutePath) + args).start() }.getOrNull()
-            ?: runCatching {
-                if (hostBin != sourceBin) {
-                    buildProcess(listOf("/system/bin/linker64", hostBin.absolutePath) + args).start()
-                } else {
-                    null
-                }
-            }.getOrNull()
-            ?: runCatching {
-                if (hostBin != sourceBin) {
-                    buildProcess(listOf(sourceBin.absolutePath) + args).start()
-                } else {
-                    null
-                }
-            }.getOrNull()
-            ?: return
+        val candidates = buildList {
+            add(listOf(hostBin.absolutePath) + args)
+            if (hostBin != sourceBin) {
+                add(listOf("/system/bin/linker64", hostBin.absolutePath) + args)
+                add(listOf(sourceBin.absolutePath) + args)
+            }
+        }
+        val proc = candidates.firstNotNullOfOrNull(::startCommand) ?: return
         hostProcess = proc
 
         val deadline = System.currentTimeMillis() + 60_000

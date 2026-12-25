@@ -228,6 +228,7 @@ import com.winlator.core.GPUHelper
 import com.winlator.core.GPUInformation
 import com.winlator.core.KeyValueSet
 import com.winlator.core.OnExtractFileListener
+import com.winlator.core.PackagePathRelocator
 import com.winlator.core.ProcessHelper
 import com.winlator.core.SharedComponents
 import com.winlator.core.TarCompressorUtils
@@ -6462,6 +6463,8 @@ private suspend fun applyGeneralPatches(
                 onExtractFileListener,
             );
         }
+        PackagePathRelocator.relocateRedirectLibs(rootDir, context.packageName)
+        PackagePathRelocator.relocateFontsConf(rootDir)
         Timber.i("Extracting WFM from container_pattern_common.tzst")
         check(containerManager.extractContainerPatternCommonWfm(rootDir, onExtractFileListener)) {
             "Failed to extract WFM from container_pattern_common.tzst"
@@ -6546,6 +6549,7 @@ private fun refreshComponentsFiles(context: Context) {
     // Always refresh redirect
     val imageFs = ImageFs.find(context)
     ImageFsInstaller.installRedirectLibs(context, imageFs.rootDir)
+    PackagePathRelocator.relocateFontsConf(imageFs.rootDir)
 }
 
 /**

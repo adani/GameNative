@@ -24,6 +24,7 @@ import com.winlator.contents.ContentProfile;
 import com.winlator.contents.ContentsManager;
 import com.winlator.core.Callback;
 import com.winlator.core.FileUtils;
+import com.winlator.core.PackagePathRelocator;
 // import com.winlator.core.PreloaderDialog;
 import com.winlator.core.TarCompressorUtils;
 import com.winlator.core.WineInfo;
@@ -177,6 +178,11 @@ public abstract class ImageFsInstaller {
 
                 installWineFromDownloads(context);
                 installGuestLibs(context);
+                if (containerVariant.equals(Container.GLIBC)) {
+                    PackagePathRelocator.relocateGlibcImageFs(rootDir, context.getPackageName());
+                } else {
+                    PackagePathRelocator.relocateFontsConf(rootDir);
+                }
                 imageFs.createImgVersionFile(LATEST_VERSION);
                 resetContainerImgVersions(context);
 
@@ -211,6 +217,7 @@ public abstract class ImageFsInstaller {
         // ➌  Make sure the new libs are world-readable / executable
         chmod(new File(imagefs, "usr/lib/libredirect.so"));
         chmod(new File(imagefs, "usr/lib/libredirect-bionic.so"));
+        PackagePathRelocator.relocateRedirectLibs(imagefs, ctx.getPackageName());
 
         ensureBionicLib(ctx, imagefs);
         return true;
@@ -284,6 +291,11 @@ public abstract class ImageFsInstaller {
             Log.d("ImageFsInstaller", "Image FS already valid and at latest version");
             return Executors.newSingleThreadExecutor().submit(() -> {
                 ensureBionicLib(context, imageFs.getRootDir());
+                if (Container.GLIBC.equals(container.getContainerVariant())) {
+                    PackagePathRelocator.ensureGlibcImageFsRelocated(imageFs.getRootDir(), context.getPackageName());
+                } else {
+                    PackagePathRelocator.relocateFontsConf(imageFs.getRootDir());
+                }
                 return true;
             });
         }

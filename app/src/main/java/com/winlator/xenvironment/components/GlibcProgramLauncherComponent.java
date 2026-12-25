@@ -17,6 +17,7 @@ import com.winlator.core.Callback;
 import com.winlator.core.DefaultVersion;
 import com.winlator.core.FileUtils;
 import com.winlator.core.GPUInformation;
+import com.winlator.core.PackagePathRelocator;
 import com.winlator.core.envvars.EnvVars;
 import com.winlator.core.ProcessHelper;
 import com.winlator.core.TarCompressorUtils;
@@ -71,6 +72,9 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
         synchronized (lock) {
             stop();
             extractBox64Files();
+            PackagePathRelocator.ensureGlibcImageFsRelocated(
+                    environment.getImageFs().getRootDir(),
+                    environment.getContext().getPackageName());
             copyDefaultBox64RCFile();
             if (preUnpack != null) preUnpack.run();
             pid = execGuestProgram();
@@ -258,6 +262,7 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
             Log.d("Extraction", "exctracting box64 with box64Version " + box64Version);
             TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, context.getAssets(), "box86_64/box64-" + box64Version + ".tzst", rootDir);
         }
+        PackagePathRelocator.relocateGlibcBox64(rootDir);
         PrefManager.putString("current_box64_version", box64Version);
     }
 
@@ -289,6 +294,7 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
         Context context = environment.getContext();
         ImageFs imageFs = ImageFs.find(context);
         File rootDir = imageFs.getRootDir();
+        PackagePathRelocator.ensureGlibcImageFsRelocated(rootDir, context.getPackageName());
 
         PrefManager.init(context);
         EnvVars envVars = new EnvVars();

@@ -6550,6 +6550,7 @@ private fun refreshComponentsFiles(context: Context) {
     val imageFs = ImageFs.find(context)
     ImageFsInstaller.installRedirectLibs(context, imageFs.rootDir)
     PackagePathRelocator.relocateFontsConf(imageFs.rootDir)
+    PackagePathRelocator.relocateVulkanIcdFiles(imageFs.rootDir)
 }
 
 /**
@@ -7140,6 +7141,7 @@ private suspend fun extractGraphicsDriverFiles(
                 extractGraphicsDriverComponent(context, "zink-22.2.5", rootDir)
             }
         }
+        PackagePathRelocator.relocateGraphicsDriverFiles(rootDir)
     } else {
         var adrenoToolsDriverId: String? = ""
         val selectedDriverVersion: String?
@@ -7230,6 +7232,8 @@ private suspend fun extractGraphicsDriverFiles(
                 }
             }
         }
+        rootDir?.let { PackagePathRelocator.relocateGraphicsDriverFiles(it) }
+        envVars.put("WRAPPER_CACHE_PATH", "${imageFs.rootDir.path}/usr/cache")
 
         if (adrenoToolsDriverId !== "System") {
             val adrenotoolsManager: AdrenotoolsManager = AdrenotoolsManager(context)

@@ -182,6 +182,7 @@ public abstract class ImageFsInstaller {
                     PackagePathRelocator.relocateGlibcImageFs(rootDir, context.getPackageName());
                 } else {
                     PackagePathRelocator.relocateFontsConf(rootDir);
+                    PackagePathRelocator.relocateVulkanIcdFiles(rootDir);
                 }
                 imageFs.createImgVersionFile(LATEST_VERSION);
                 resetContainerImgVersions(context);
@@ -295,6 +296,7 @@ public abstract class ImageFsInstaller {
                     PackagePathRelocator.ensureGlibcImageFsRelocated(imageFs.getRootDir(), context.getPackageName());
                 } else {
                     PackagePathRelocator.relocateFontsConf(imageFs.getRootDir());
+                    PackagePathRelocator.relocateVulkanIcdFiles(imageFs.getRootDir());
                 }
                 return true;
             });

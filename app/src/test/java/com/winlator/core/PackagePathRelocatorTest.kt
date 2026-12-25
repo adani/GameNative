@@ -222,6 +222,68 @@ class PackagePathRelocatorTest {
         assertNull(PackagePathRelocator.replacementPackageName("app.vibegn.gold"))
     }
 
+    @Test
+    fun relocateGraphicsDriverFilesPatchesRealBundledWrapperTurnipAndVortekArchives() {
+        val baseDir = newShortTempDir()
+        val rootDir = File(baseDir, "files/imagefs").apply { mkdirs() }
+
+        val wrapperAsset = locateRepoFile("app/src/legacy/assets/graphics_driver/wrapper-gamenative.tzst")
+        assertTrue(TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, wrapperAsset, rootDir))
+        val wrapperSo = File(rootDir, "usr/lib/libvulkan_wrapper.so")
+        assertTrue(wrapperSo.isFile)
+        val origWrapperSize = wrapperSo.length()
+        assertTrue(containsAscii(wrapperSo.readBytes(), "app.gamenative"))
+
+        val vortekAsset = locateRepoFile("app/src/legacy/assets/graphics_driver/vortek-2.1.tzst")
+        assertTrue(TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, vortekAsset, rootDir))
+        val vortekSo = File(rootDir, "usr/lib/libvulkan_vortek.so")
+        val vortekIcd = File(rootDir, "usr/share/vulkan/icd.d/vortek_icd.aarch64.json")
+        assertTrue(vortekSo.isFile && vortekIcd.isFile)
+        val origVortekSize = vortekSo.length()
+        assertTrue(containsAscii(vortekSo.readBytes(), "app.gamenative"))
+        assertTrue(vortekIcd.readText().contains("app.gamenative"))
+
+        val turnip253Asset = locateRepoFile("app/src/legacy/assets/graphics_driver/turnip-25.3.0.tzst")
+        assertTrue(TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, turnip253Asset, rootDir))
+        val freedrenoIcd = File(rootDir, "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json")
+        assertTrue(freedrenoIcd.readText().contains("app.gamenative"))
+
+        val wrapperIcd = File(rootDir, "usr/share/vulkan/icd.d/wrapper_icd.aarch64.json").apply {
+            writeText(
+                """{"ICD":{"library_path":"/data/data/com.winlator.cmod/files/imagefs/usr/lib/libvulkan_wrapper.so"}}""",
+            )
+        }
+
+        PackagePathRelocator.relocateGraphicsDriverFiles(rootDir)
+
+        val patchedWrapper = wrapperSo.readBytes()
+        assertEquals(origWrapperSize, patchedWrapper.size.toLong())
+        assertFalse("libvulkan_wrapper.so still references app.gamenative", containsAscii(patchedWrapper, "app.gamenative"))
+        assertTrue(containsAscii(patchedWrapper, "${rootDir.absolutePath}/usr/cache\u0000"))
+        assertTrue(containsAscii(patchedWrapper, "${rootDir.absolutePath}/usr/cache/bcn_pipelines_%s_%08x.bin\u0000"))
+        assertTrue(containsAscii(patchedWrapper, "${rootDir.absolutePath}/usr/tmp/wrapper_diag_%s.txt\u0000"))
+
+        val patchedVortek = vortekSo.readBytes()
+        assertEquals(origVortekSize, patchedVortek.size.toLong())
+        assertFalse("libvulkan_vortek.so still references app.gamenative", containsAscii(patchedVortek, "app.gamenative"))
+        assertTrue(containsAscii(patchedVortek, "${rootDir.absolutePath}/usr/lib\u0000"))
+
+        assertFalse(vortekIcd.readText().contains("app.gamenative"))
+        assertTrue(vortekIcd.readText().contains("${rootDir.absolutePath}/usr/lib/libvulkan_vortek.so"))
+        assertFalse(freedrenoIcd.readText().contains("app.gamenative"))
+        assertTrue(freedrenoIcd.readText().contains("${rootDir.absolutePath}/usr/lib/libvulkan_freedreno.so"))
+        assertFalse(wrapperIcd.readText().contains("com.winlator.cmod"))
+        assertTrue(wrapperIcd.readText().contains("${rootDir.absolutePath}/usr/lib/libvulkan_wrapper.so"))
+
+        // Older Turnip ICD JSONs embed /data/data/com.winlator/files/imagefs.
+        val turnip251Asset = locateRepoFile("app/src/legacy/assets/graphics_driver/turnip-25.1.0.tzst")
+        assertTrue(TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, turnip251Asset, rootDir))
+        assertTrue(freedrenoIcd.readText().contains("com.winlator"))
+        PackagePathRelocator.relocateGraphicsDriverFiles(rootDir)
+        assertFalse(freedrenoIcd.readText().contains("com.winlator"))
+        assertTrue(freedrenoIcd.readText().contains("${rootDir.absolutePath}/usr/lib/libvulkan_freedreno.so"))
+    }
+
     private fun buildMinimalElf64WithPtInterp(
         interp: String,
         precedingByte: Byte,

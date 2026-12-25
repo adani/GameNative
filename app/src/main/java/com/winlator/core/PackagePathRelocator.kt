@@ -58,6 +58,13 @@ object PackagePathRelocator {
         "usr/bin/box64",
     )
 
+    private val GRAPHICS_DRIVER_ELF_REL_PATHS = listOf(
+        "usr/lib/libvulkan_wrapper.so",
+        "usr/lib/libvulkan_vortek.so",
+        "lib/libvulkan_vortek.so",
+        "usr/lib/arm-linux-gnueabihf/libvulkan_vortek.so",
+    )
+
     internal fun canonicalizeAndroidDataPath(path: String): String {
         val normalized = path.trimEnd('/')
         return if (normalized.startsWith("/data/user/0/")) {
@@ -154,6 +161,44 @@ object PackagePathRelocator {
         if (!isRegularNonSymlinkFile(fontsConf)) return
         val targetPrefix = canonicalizeAndroidDataPath(rootDir.absolutePath)
         relocateTextFile(fontsConf, LEGACY_TEXT_IMAGEFS_PREFIXES, targetPrefix)
+    }
+
+    @JvmStatic
+    fun relocateVulkanIcdFiles(rootDir: File) {
+        val icdDir = File(rootDir, "usr/share/vulkan/icd.d")
+        if (!icdDir.isDirectory || Files.isSymbolicLink(icdDir.toPath())) return
+        val targetPrefix = canonicalizeAndroidDataPath(rootDir.absolutePath)
+        var patched = 0
+        icdDir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(".json") && relocateTextFile(file, LEGACY_TEXT_IMAGEFS_PREFIXES, targetPrefix)) {
+                patched++
+            }
+        }
+        if (patched > 0) {
+            Timber.i("Relocated %d Vulkan ICD JSON file(s) to %s", patched, targetPrefix)
+        }
+    }
+
+    @JvmStatic
+    fun relocateGraphicsDriverFiles(rootDir: File) {
+        relocateVulkanIcdFiles(rootDir)
+        val replacement = replacementImageFsPrefix(rootDir) ?: return
+        val replacementBytes = replacement.toByteArray(Charsets.UTF_8)
+        var patched = 0
+        for (relPath in GRAPHICS_DRIVER_ELF_REL_PATHS) {
+            val driverLib = File(rootDir, relPath)
+            if (!isRegularNonSymlinkFile(driverLib)) continue
+            try {
+                if (relocateBinaryOrTextFile(driverLib, replacement, replacementBytes)) {
+                    patched++
+                }
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to relocate graphics driver binary %s", driverLib.absolutePath)
+            }
+        }
+        if (patched > 0) {
+            Timber.i("Relocated %d graphics driver binary(ies) to %s", patched, replacement)
+        }
     }
 
     @JvmStatic

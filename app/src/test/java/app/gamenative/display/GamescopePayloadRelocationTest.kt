@@ -153,6 +153,26 @@ class GamescopePayloadRelocationTest {
         assertTrue(GamescopePayload.isReady(longFilesDir))
     }
 
+    @Test
+    fun replacementPrefixHandlesVibeGnGoldAliasAndUpstream() {
+        assertEquals(
+            "/data/user/0/app.vibegn/files/gamescope",
+            GamescopePayload.replacementPrefix("/data/user/0/app.vibegn/files/gamescope"),
+        )
+        assertEquals(
+            "/data/data/app.vibegn.gold/files/gamescope",
+            GamescopePayload.replacementPrefix("/data/user/0/app.vibegn.gold/files/gamescope"),
+        )
+        assertEquals(
+            null,
+            GamescopePayload.replacementPrefix(UPSTREAM_PREFIX),
+        )
+        assertEquals(
+            null,
+            GamescopePayload.replacementPrefix("/data/user/0/com.example.extremely.long.package/files/gamescope"),
+        )
+    }
+
     private fun newShortTempDir(): File {
         val root = File("/tmp")
         val dir = if (root.isDirectory && root.canWrite()) {

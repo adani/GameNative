@@ -78,7 +78,6 @@ class BionicSteamLsteamclientRelocationTest {
         assertEquals("pe64", File(containerDir, ".wine/drive_c/windows/system32/lsteamclient.dll").readText())
         assertEquals("pe32", File(containerDir, ".wine/drive_c/windows/syswow64/lsteamclient.dll").readText())
 
-        // Re-running on an already relocated bundled binary must remain a clean no-op.
         BionicSteamAssetsDependency.extractLsteamclientIntoPrefix(context, container)
         assertTrue(patchedBytes.contentEquals(unixSo.readBytes()))
     }
@@ -154,6 +153,38 @@ class BionicSteamLsteamclientRelocationTest {
         assertEquals(inputBytes.size, patchedBytes.size)
         assertFalse(containsAscii(patchedBytes, "app.gamenative"))
         assertEquals(listOf("libsteamclient.so"), extractCStringSlots(patchedBytes, inputBytes))
+    }
+
+    @Test
+    fun replacementLibsteamclientPathHandlesVibeGnGoldUpstreamAndAarch64Boundary() {
+        assertEquals(
+            "/data/data/app.vibegn/files/imagefs/usr/lib/libsteamclient.so",
+            BionicSteamAssetsDependency.replacementLibsteamclientPath(
+                "/data/user/0/app.vibegn/files/imagefs/usr/lib/libsteamclient.so",
+            ),
+        )
+        assertEquals(
+            null,
+            BionicSteamAssetsDependency.replacementLibsteamclientPath(UPSTREAM_LIBSTEAMCLIENT_PATH),
+        )
+        assertEquals(
+            null,
+            BionicSteamAssetsDependency.replacementLibsteamclientPath(
+                "/data/user/0/app.gamenative/files/imagefs/usr/lib/libsteamclient.so",
+            ),
+        )
+
+        val sixtySixByteGoldPath = "/data/user/0/app.vibegn.gold/files/imagefs/usr/lib/libsteamclient.so"
+        assertEquals(66, sixtySixByteGoldPath.replaceFirst("/data/user/0/", "/data/data/").length)
+        assertEquals("libsteamclient.so", BionicSteamAssetsDependency.replacementLibsteamclientPath(sixtySixByteGoldPath))
+
+        val sixtyFourByteBoundaryPath = "/data/data/app.123456789/files/imagefs/usr/lib/libsteamclient.so"
+        assertEquals(64, sixtyFourByteBoundaryPath.length)
+        assertEquals("libsteamclient.so", BionicSteamAssetsDependency.replacementLibsteamclientPath(sixtyFourByteBoundaryPath))
+
+        val sixtyFiveByteExactSlotPath = "/data/data/app.1234567890/files/imagefs/usr/lib/libsteamclient.so"
+        assertEquals(65, sixtyFiveByteExactSlotPath.length)
+        assertEquals(sixtyFiveByteExactSlotPath, BionicSteamAssetsDependency.replacementLibsteamclientPath(sixtyFiveByteExactSlotPath))
     }
 
     private fun contextWithImageFs(filesDir: File, imageFsRoot: File): Context {

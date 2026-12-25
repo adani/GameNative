@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Pre-downloads and extracts assets required for the experimental bionic-Steam
@@ -36,8 +37,14 @@ object BionicSteamAssetsDependency : LaunchDependency {
     private const val BIONIC_STEAM_MARKER = ".bionic_steam_version"
     private const val STEAMCLIENT_DLLS_ARCHIVE = "steamclient-dlls-20260619.tzst"
     private const val LSTEAMCLIENT_DLL = "lsteamclient.dll"
+    private const val LSTEAMCLIENT_SO = "lsteamclient.so"
     private const val LIBSTEAMCLIENT_SO = "libsteamclient.so"
     private const val CACERT_PEM = "cacert.pem"
+    private const val UPSTREAM_LIBSTEAMCLIENT_PATH =
+        "/data/data/app.gamenative/files/imagefs/usr/lib/libsteamclient.so"
+    private val UPSTREAM_LIBSTEAMCLIENT_BYTES = UPSTREAM_LIBSTEAMCLIENT_PATH.toByteArray(Charsets.US_ASCII)
+    private const val AARCH64_SIMD_COPY_BYTES = 64
+    private val UNIX_LIB_ARCH_DIRS = listOf("aarch64-unix", "x86_64-unix")
 
     /**
      * Exact bionic wine-version identifier -> lsteamclient archive. The unixlib
@@ -157,9 +164,10 @@ object BionicSteamAssetsDependency : LaunchDependency {
     fun extractLsteamclientIntoPrefix(context: Context, container: Container) {
         val archive = lsteamclientArchiveFor(container)
         if (archive == null && !bundlesLsteamclient(container.wineVersion)) return
+        val imageFs = ImageFs.find(context)
         val libDir = wineLibDir(context, container)
         if (archive != null) {
-            val archiveCache = File(ImageFs.find(context).filesDir, archive)
+            val archiveCache = File(imageFs.filesDir, archive)
             if (!archiveCache.exists()) {
                 Timber.e("lsteamclient archive $archive not downloaded; extract skipped")
                 return
@@ -170,6 +178,7 @@ object BionicSteamAssetsDependency : LaunchDependency {
                 return
             }
         }
+        relocateLsteamclientUnixLibs(libDir, libsteamclientSo(imageFs).absolutePath)
         val sys32Src = treeSystem32DllIn(libDir, container)
         val sysWowSrc = treeSyswow64DllIn(libDir)
         val dstSystem32 = system32Dll(container)
@@ -182,6 +191,104 @@ object BionicSteamAssetsDependency : LaunchDependency {
         if (!FileUtils.copy(sysWowSrc, dstSyswow64)) {
             Timber.e("Failed to copy ${sysWowSrc.absolutePath} to ${dstSyswow64.absolutePath}")
         }
+    }
+
+    internal fun replacementLibsteamclientPath(targetPath: String): String? {
+        val normalized = targetPath.trimEnd('/')
+        val canonical = if (normalized.startsWith("/data/user/0/")) {
+            "/data/data/" + normalized.removePrefix("/data/user/0/")
+        } else {
+            normalized
+        }
+        if (canonical == UPSTREAM_LIBSTEAMCLIENT_PATH) return null
+        val size = canonical.toByteArray(Charsets.UTF_8).size
+        // Clang's aarch64 build copies bytes 0..63 with 4x16B SIMD loads and writes bytes 64..65 ("o\0")
+        // via strh, so a 64-byte string would have its NUL terminator overwritten with 'o'.
+        val fitsSafely = size < AARCH64_SIMD_COPY_BYTES ||
+            (size == UPSTREAM_LIBSTEAMCLIENT_BYTES.size && canonical.endsWith("/$LIBSTEAMCLIENT_SO"))
+        return if (fitsSafely) canonical else LIBSTEAMCLIENT_SO
+    }
+
+    internal fun relocateLsteamclientUnixLibs(wineLibDir: File, targetLibsteamclientPath: String) {
+        val replacement = replacementLibsteamclientPath(targetLibsteamclientPath) ?: return
+        val replacementBytes = replacement.toByteArray(Charsets.UTF_8)
+        for (archDir in UNIX_LIB_ARCH_DIRS) {
+            val soFile = File(wineLibDir, "$archDir/$LSTEAMCLIENT_SO")
+            if (!soFile.isFile || Files.isSymbolicLink(soFile.toPath())) continue
+            val bytes = soFile.readBytes()
+            val replacements = replaceExactCStringInPlace(
+                bytes = bytes,
+                oldValue = UPSTREAM_LIBSTEAMCLIENT_BYTES,
+                newValue = replacementBytes,
+            )
+            if (replacements <= 0) continue
+            val wasExecutable = soFile.canExecute()
+            val tmp = File(soFile.parentFile, "${soFile.name}.reloc")
+            try {
+                tmp.writeBytes(bytes)
+                tmp.setReadable(true, false)
+                if (wasExecutable) tmp.setExecutable(true, false)
+                if (!tmp.renameTo(soFile)) {
+                    tmp.delete()
+                    Timber.e("Failed to replace relocated ${soFile.absolutePath}")
+                    continue
+                }
+                Timber.i(
+                    "Relocated %d hardcoded libsteamclient path(s) in %s to %s",
+                    replacements,
+                    soFile.absolutePath,
+                    replacement,
+                )
+            } catch (e: Exception) {
+                tmp.delete()
+                Timber.e(e, "Failed to relocate ${soFile.absolutePath}")
+            }
+        }
+    }
+
+    private fun replaceExactCStringInPlace(
+        bytes: ByteArray,
+        oldValue: ByteArray,
+        newValue: ByteArray,
+    ): Int {
+        require(newValue.size <= oldValue.size)
+        var count = 0
+        var searchFrom = 0
+        val limit = bytes.size - oldValue.size - 1
+        while (searchFrom <= limit) {
+            val pos = indexOf(bytes, oldValue, searchFrom)
+            if (pos < 0) break
+            val after = pos + oldValue.size
+            val startsCString = pos == 0 || bytes[pos - 1] == 0.toByte()
+            val endsCString = after < bytes.size && bytes[after] == 0.toByte()
+            if (!startsCString || !endsCString) {
+                searchFrom = pos + 1
+                continue
+            }
+            System.arraycopy(newValue, 0, bytes, pos, newValue.size)
+            bytes.fill(0, pos + newValue.size, after)
+            count++
+            searchFrom = after + 1
+        }
+        return count
+    }
+
+    private fun indexOf(haystack: ByteArray, needle: ByteArray, fromIndex: Int): Int {
+        if (needle.isEmpty()) return fromIndex
+        val first = needle[0]
+        val max = haystack.size - needle.size
+        var i = fromIndex
+        while (i <= max) {
+            if (haystack[i] != first) {
+                i++
+                continue
+            }
+            var j = 1
+            while (j < needle.size && haystack[i + j] == needle[j]) j++
+            if (j == needle.size) return i
+            i++
+        }
+        return -1
     }
 
     override fun appliesTo(container: Container, gameSource: GameSource, gameId: Int): Boolean =

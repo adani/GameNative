@@ -73,6 +73,23 @@ object PackagePathRelocator {
         "lib/x86_64-unix/ntdll.so",
     )
 
+    private const val STEAM_BOOTSTRAP_DIR = "steambootstrap"
+    private const val STEAM_BOOTSTRAP_BIN = "libsteambootstrap.so"
+    private const val STEAM_BOOTSTRAP_STAMP = ".reloc_stamp"
+    private const val STEAM_BOOTSTRAP_SPLIT_MAX_LEN = 11
+    private val STEAM_BOOTSTRAP_PART1 = "app.game".toByteArray(Charsets.US_ASCII)
+    private val STEAM_BOOTSTRAP_PART2 = byteArrayOf(
+        'n'.code.toByte(),
+        'a'.code.toByte(),
+        't'.code.toByte(),
+        'i'.code.toByte(),
+        0,
+        0,
+        0,
+        0,
+    )
+    private val STEAM_BOOTSTRAP_PATH_FMT = "/data/data/%s/files/".toByteArray(Charsets.US_ASCII)
+
     internal fun canonicalizeAndroidDataPath(path: String): String {
         val normalized = path.trimEnd('/')
         return if (normalized.startsWith("/data/user/0/")) {
@@ -254,6 +271,108 @@ object PackagePathRelocator {
     private fun protonStampValue(replacement: String, libs: List<Pair<String, File>>): String {
         val meta = libs.joinToString(";") { (rel, file) -> "$rel:${file.length()}:${file.lastModified()}" }
         return "$replacement|$meta"
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun prepareSteamBootstrapBinary(sourceBin: File, filesDir: File, packageName: String): File {
+        if (!sourceBin.isFile || packageName.isBlank() || packageName == UPSTREAM_PACKAGE) {
+            return sourceBin
+        }
+        val destDir = File(filesDir, STEAM_BOOTSTRAP_DIR)
+        val destBin = File(destDir, STEAM_BOOTSTRAP_BIN)
+        val stampFile = File(destDir, STEAM_BOOTSTRAP_STAMP)
+        val expectedStamp = "$packageName|${sourceBin.length()}|${sourceBin.lastModified()}"
+        if (destBin.isFile && readStamp(stampFile) == expectedStamp) {
+            destBin.setExecutable(true, false)
+            return destBin
+        }
+
+        val bytes = try {
+            sourceBin.readBytes()
+        } catch (e: Exception) {
+            Timber.e(e, "Failed to read %s for relocation", sourceBin.absolutePath)
+            return sourceBin
+        }
+        val replacements = relocateSteamBootstrapBytes(bytes, packageName)
+        if (replacements <= 0) {
+            Timber.w(
+                "Could not relocate libsteambootstrap.so for package %s; falling back to packaged binary",
+                packageName,
+            )
+            return sourceBin
+        }
+
+        destDir.mkdirs()
+        val tmp = File(destDir, "$STEAM_BOOTSTRAP_BIN.reloc")
+        return try {
+            tmp.writeBytes(bytes)
+            tmp.setReadable(true, false)
+            tmp.setExecutable(true, false)
+            if (!tmp.renameTo(destBin)) {
+                tmp.delete()
+                Timber.e("Failed to promote relocated %s", destBin.absolutePath)
+                sourceBin
+            } else {
+                writeStamp(stampFile, expectedStamp)
+                Timber.i("Prepared relocated libsteambootstrap.so (%d patch(es)) for %s", replacements, packageName)
+                destBin
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            Timber.e(e, "Failed to write relocated %s", destBin.absolutePath)
+            sourceBin
+        }
+    }
+
+    /**
+     * Patches the hardcoded `app.gamenative` package ID inside `libsteambootstrap.so`:
+     * - Contiguous exact C-string `app.gamenative` if present (package <= 14 UTF-8 bytes).
+     * - Split ARM64 `.rodata` literal pool (`"app.game"` + live instructions + `"nati\0\0\0\0"`,
+     *   followed at runtime by an immediate `"ve"` at offset 12), leaving all bytes between the two
+     *   literal slots untouched. Requires package <= 11 UTF-8 bytes so the NUL terminator lands
+     *   before offset 12's immediate `"ve"`.
+     */
+    internal fun relocateSteamBootstrapBytes(bytes: ByteArray, packageName: String): Int {
+        val pkgBytes = replacementPackageName(packageName)?.toByteArray(Charsets.UTF_8) ?: return 0
+        var replacements = replaceExactCStringInPlace(bytes, UPSTREAM_PACKAGE_BYTES, pkgBytes)
+        if (replacements > 0) return replacements
+        if (pkgBytes.size > STEAM_BOOTSTRAP_SPLIT_MAX_LEN) return 0
+        if (indexOf(bytes, STEAM_BOOTSTRAP_PATH_FMT, 0) < 0) return 0
+
+        var searchFrom = 0
+        while (searchFrom <= bytes.size - STEAM_BOOTSTRAP_PART1.size) {
+            val part1Pos = indexOf(bytes, STEAM_BOOTSTRAP_PART1, searchFrom)
+            if (part1Pos < 0) break
+            val part2Pos = findNearbyPart2(bytes, part1Pos)
+            if (part2Pos >= 0) {
+                val firstLen = minOf(8, pkgBytes.size)
+                System.arraycopy(pkgBytes, 0, bytes, part1Pos, firstLen)
+                bytes.fill(0, part1Pos + firstLen, part1Pos + 8)
+
+                val secondLen = (pkgBytes.size - 8).coerceAtLeast(0)
+                if (secondLen > 0) {
+                    System.arraycopy(pkgBytes, 8, bytes, part2Pos, secondLen)
+                }
+                bytes.fill(0, part2Pos + secondLen, part2Pos + 4)
+                replacements++
+                searchFrom = part2Pos + STEAM_BOOTSTRAP_PART2.size
+            } else {
+                searchFrom = part1Pos + 1
+            }
+        }
+        return replacements
+    }
+
+    private fun findNearbyPart2(bytes: ByteArray, part1Pos: Int): Int {
+        val minPos = part1Pos + STEAM_BOOTSTRAP_PART1.size
+        val maxPos = minOf(part1Pos + 32, bytes.size - STEAM_BOOTSTRAP_PART2.size)
+        var offset = minPos
+        while (offset <= maxPos) {
+            if (matchesAt(bytes, offset, STEAM_BOOTSTRAP_PART2)) return offset
+            offset += 4
+        }
+        return -1
     }
 
     @JvmStatic

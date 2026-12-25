@@ -334,6 +334,52 @@ class PackagePathRelocatorTest {
         assertEquals(stampMtime, stamp.lastModified())
     }
 
+    @Test
+    fun prepareSteamBootstrapBinaryPatchesRealJniLibWithoutTouchingAdjacentCode() {
+        val baseDir = newShortTempDir()
+        val filesDir = File(baseDir, "files").apply { mkdirs() }
+        val sourceBin = locateRepoFile("app/src/main/jniLibs/arm64-v8a/libsteambootstrap.so")
+        val origBytes = sourceBin.readBytes()
+
+        // Upstream package returns original binary directly without copying.
+        assertEquals(sourceBin, PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.gamenative"))
+
+        // 12+ byte package cannot terminate before immediate "ve" at stack offset 12, so falls back cleanly.
+        assertEquals(sourceBin, PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.vibegn.gold"))
+
+        // Relocate for app.vibegn (10 bytes <= 11-byte split-literal limit).
+        val relocated = PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.vibegn")
+        assertTrue(relocated != sourceBin)
+        assertTrue(relocated.isFile)
+        assertTrue(relocated.canExecute())
+
+        val patched = relocated.readBytes()
+        assertEquals(origBytes.size, patched.size)
+
+        // Verify exact split-literal offsets 0x11c0 ("app.vibe") and 0x11d0 ("gn\0\0").
+        assertEquals("app.vibe", patched.copyOfRange(0x11c0, 0x11c8).toString(Charsets.US_ASCII))
+        assertTrue(
+            "Expected gn\\0\\0 at 0x11d0",
+            byteArrayOf('g'.code.toByte(), 'n'.code.toByte(), 0, 0).contentEquals(patched.copyOfRange(0x11d0, 0x11d4)),
+        )
+        // Bytes 0x11c8..0x11cf are live ARM64 instructions (mov w0, #0x10; ret) and MUST be preserved identically.
+        assertTrue(
+            "Live ARM64 instructions between split literal slots were altered",
+            origBytes.copyOfRange(0x11c8, 0x11d0).contentEquals(patched.copyOfRange(0x11c8, 0x11d0)),
+        )
+        // Every byte outside the two patched slots (0x11c0..0x11c7 and 0x11d0..0x11d3) must be identical.
+        for (i in origBytes.indices) {
+            if (i in 0x11c0 until 0x11c8 || i in 0x11d0 until 0x11d4) continue
+            assertEquals("Unexpected byte mutation at offset 0x${i.toString(16)}", origBytes[i], patched[i])
+        }
+
+        // Cached copy is reused on second call without rewriting.
+        val cachedMtime = relocated.lastModified()
+        val second = PackagePathRelocator.prepareSteamBootstrapBinary(sourceBin, filesDir, "app.vibegn")
+        assertEquals(relocated, second)
+        assertEquals(cachedMtime, second.lastModified())
+    }
+
     private fun buildMinimalElf64WithPtInterp(
         interp: String,
         precedingByte: Byte,

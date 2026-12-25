@@ -2,6 +2,8 @@ package app.gamenative.service
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import app.gamenative.BuildConfig
+import com.winlator.core.PackagePathRelocator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -18,10 +20,18 @@ import java.io.InputStreamReader
  */
 object SteamOverlayClient {
 
-    private const val SOCKET_NAME = "gamenative-steam-overlay"
+    internal const val UPSTREAM_SOCKET_NAME = "gamenative-steam-overlay"
+    internal val SOCKET_NAME: String = socketNameForPackage(BuildConfig.APPLICATION_ID)
     private const val TIMEOUT_MS = 4000
     private const val TCP_PORT = 57349
     private val MULTI_RECORD_COMMANDS = setOf("LIST", "ACH")
+
+    internal fun socketNameForPackage(packageName: String): String =
+        if (packageName == PackagePathRelocator.UPSTREAM_PACKAGE) {
+            UPSTREAM_SOCKET_NAME
+        } else {
+            "$packageName-steam-overlay"
+        }
 
     data class Friend(
         val steamId: Long,

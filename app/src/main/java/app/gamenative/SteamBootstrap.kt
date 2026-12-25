@@ -4,6 +4,8 @@ import android.content.Context
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import app.gamenative.service.SteamOverlayClient
+import com.winlator.core.PackagePathRelocator
 import java.io.File
 
 object SteamBootstrap {
@@ -123,35 +125,53 @@ object SteamBootstrap {
         if (!initialized || cfg == null || appId <= 0) return
         stopHost()
 
-        val hostBin = File(cfg.context.applicationInfo.nativeLibraryDir, "libsteambootstrap.so")
-        if (!hostBin.exists()) return
+        val sourceBin = File(cfg.context.applicationInfo.nativeLibraryDir, "libsteambootstrap.so")
+        if (!sourceBin.exists()) return
+        val hostBin = PackagePathRelocator.prepareSteamBootstrapBinary(
+            sourceBin = sourceBin,
+            filesDir = cfg.context.filesDir,
+            packageName = cfg.context.packageName,
+        )
 
         val readyFile = File(cfg.context.cacheDir, "sb_host_ready").apply {
             delete()
             writeText("INIT")
         }
-        
+
         val logFile = File(cfg.context.cacheDir, "sb_host.log")
 
-        val pb = ProcessBuilder(
-            hostBin.absolutePath,
-            appId.toString(),
-            cfg.libPath,
-            readyFile.absolutePath,
-        )
-        pb.redirectErrorStream(true)
-        pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
-        pb.environment().apply {
-            put("HOME", cfg.home)
-            put("Steam3Master", cfg.master)
-            put("SteamClientService", cfg.clientService)
-            for ((k, v) in cfg.extraEnv) put(k, v)
-            cfg.account?.let { put("SB_ACCOUNT", it) }
-            cfg.refreshToken?.let { put("SB_REFRESH_TOKEN", it) }
-            if (cfg.steamId64 != 0L) put("SB_STEAMID64", cfg.steamId64.toString())
+        fun buildProcess(command: List<String>): ProcessBuilder = ProcessBuilder(command).apply {
+            redirectErrorStream(true)
+            redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
+            environment().apply {
+                put("HOME", cfg.home)
+                put("Steam3Master", cfg.master)
+                put("SteamClientService", cfg.clientService)
+                put("SB_OVERLAY_SOCKET", SteamOverlayClient.SOCKET_NAME)
+                for ((k, v) in cfg.extraEnv) put(k, v)
+                cfg.account?.let { put("SB_ACCOUNT", it) }
+                cfg.refreshToken?.let { put("SB_REFRESH_TOKEN", it) }
+                if (cfg.steamId64 != 0L) put("SB_STEAMID64", cfg.steamId64.toString())
+            }
         }
 
-        val proc = try { pb.start() } catch (_: Throwable) { return }
+        val args = listOf(appId.toString(), cfg.libPath, readyFile.absolutePath)
+        val proc = runCatching { buildProcess(listOf(hostBin.absolutePath) + args).start() }.getOrNull()
+            ?: runCatching {
+                if (hostBin != sourceBin) {
+                    buildProcess(listOf("/system/bin/linker64", hostBin.absolutePath) + args).start()
+                } else {
+                    null
+                }
+            }.getOrNull()
+            ?: runCatching {
+                if (hostBin != sourceBin) {
+                    buildProcess(listOf(sourceBin.absolutePath) + args).start()
+                } else {
+                    null
+                }
+            }.getOrNull()
+            ?: return
         hostProcess = proc
 
         val deadline = System.currentTimeMillis() + 60_000

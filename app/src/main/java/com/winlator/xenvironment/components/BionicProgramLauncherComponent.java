@@ -490,6 +490,8 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             envVars.putAll(this.envVars);
             envVars.put("GST_PLUGIN_FEATURE_RANK", gstFeatureRank(this.envVars.get("GST_PLUGIN_FEATURE_RANK")));
         }
+        // Keep libevshim pinned to this app's sandbox even if imported container envVars set a stale path.
+        envVars.put("EVSHIM_BASE_PATH", context.getFilesDir().getAbsolutePath());
 
         // Code-map capture (input for offline code caches, uploaded after exit) is decided here, after
         // every preset and container variable has been merged, so nothing can override the gate.
@@ -1253,6 +1255,7 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         envVars.put("LD_PRELOAD", ld_preload);
 
         if (this.envVars != null) envVars.putAll(this.envVars);
+        envVars.put("EVSHIM_BASE_PATH", context.getFilesDir().getAbsolutePath());
         try {
             ContainerOverlay.applyBionicLaunchEnv(context, container, envVars);
         }

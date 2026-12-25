@@ -15,6 +15,7 @@ import com.winlator.core.DefaultVersion
 import com.winlator.core.GPUHelper
 import com.winlator.core.GPUInformation
 import com.winlator.core.KeyValueSet
+import com.winlator.core.PackagePathRelocator
 import com.winlator.core.envvars.EnvVars
 import com.winlator.fexcore.FEXCorePresetManager
 import com.winlator.winhandler.WinHandler
@@ -1088,6 +1089,7 @@ object BestConfigService {
                             envVars = parsed.toString()
                         }
                     }
+                    envVars = PackagePathRelocator.relocateEnvVars(envVars, context.packageName)
                     resultMap["envVars"] = envVars.trim()
                 }
                 if (filteredJson.has("cpuList") && !filteredJson.isNull("cpuList")) {

@@ -84,6 +84,7 @@ import app.gamenative.utils.DiagnosticsLog
 import app.gamenative.utils.GameCompatibilityCache
 import app.gamenative.utils.GameCompatibilityService
 import app.gamenative.utils.GpuGameStatsCache
+import app.gamenative.utils.IntentLaunchManager
 import app.gamenative.utils.ManifestInstaller
 import app.gamenative.utils.createPinnedShortcut
 import app.gamenative.store.StorePageLaunchResult
@@ -679,7 +680,7 @@ abstract class BaseAppScreen {
         val gameId = getGameId(libraryItem)
         val gameSource = getGameSource(libraryItem).name
         val gameName = getGameName(context, libraryItem)
-        val uri = "gamenative://run?appid=$gameId&gamesource=$gameSource"
+        val uri = IntentLaunchManager.buildLaunchLink(gameId, gameSource)
         val labelText = context.getString(R.string.app_name) + " $gameName"
         val clipboardManager = LocalClipboard.current
         val scope = rememberCoroutineScope()

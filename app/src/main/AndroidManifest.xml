@@ -109,6 +109,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="gamenative" android:host="run" />
+                <data android:scheme="vibegn" android:host="run" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

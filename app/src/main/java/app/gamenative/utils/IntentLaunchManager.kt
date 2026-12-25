@@ -10,6 +10,7 @@ import com.winlator.container.Container
 import com.winlator.container.ContainerData
 import com.winlator.container.ContainerManager
 import com.winlator.core.DXVKHelper
+import com.winlator.core.PackagePathRelocator
 import org.json.JSONObject
 import timber.log.Timber
 
@@ -26,9 +27,20 @@ object IntentLaunchManager {
     private const val EXTRA_EXE = "exe"
     private val ACTION_LAUNCH_GAME = "${BuildConfig.APPLICATION_ID}.LAUNCH_GAME"
     private const val ACTION_VIEW = "android.intent.action.VIEW"
-    private const val URI_SCHEME = "gamenative"
+    private const val URI_SCHEME_GAMENATIVE = "gamenative"
+    private const val URI_SCHEME_VIBEGN = "vibegn"
+    private val SUPPORTED_URI_SCHEMES = setOf(URI_SCHEME_GAMENATIVE, URI_SCHEME_VIBEGN)
     private const val URI_HOST = "run"
     private const val MAX_CONFIG_JSON_SIZE = 50000 // 50KB limit to prevent memory exhaustion
+
+    internal fun launchLinkScheme(applicationId: String = BuildConfig.APPLICATION_ID): String =
+        if (applicationId.startsWith("app.vibegn")) URI_SCHEME_VIBEGN else URI_SCHEME_GAMENATIVE
+
+    fun buildLaunchLink(
+        gameId: Int,
+        gameSource: String,
+        applicationId: String = BuildConfig.APPLICATION_ID,
+    ): String = "${launchLinkScheme(applicationId)}://$URI_HOST?appid=$gameId&gamesource=$gameSource"
 
     data class LaunchRequest(
         val appId: String,
@@ -51,8 +63,8 @@ object IntentLaunchManager {
 
         if (intent.action == ACTION_VIEW) {
             val data = intent.data
-            if (data?.scheme != URI_SCHEME || data.host != URI_HOST) {
-                Timber.d("[IntentLaunchManager]: URI '${intent.dataString}' doesn't match expected URI '$URI_SCHEME://$URI_HOST'")
+            if (data?.scheme !in SUPPORTED_URI_SCHEMES || data?.host != URI_HOST) {
+                Timber.d("[IntentLaunchManager]: URI '${intent.dataString}' doesn't match expected launch link host '$URI_HOST'")
                 return null
             }
             gameId = data.getQueryParameter("appid")?.toIntOrNull() ?: -1
@@ -72,7 +84,7 @@ object IntentLaunchManager {
                 ?: GameSource.STEAM.name
             containerConfig = intent.getStringExtra(EXTRA_CONTAINER_CONFIG)?.let { json ->
                 try {
-                    parseContainerConfig(json)
+                    parseContainerConfig(json, context.packageName)
                 } catch (e: Exception) {
                     Timber.e(e, "[IntentLaunchManager]: Failed to parse container configuration JSON")
                     null
@@ -221,7 +233,7 @@ object IntentLaunchManager {
         return issues
     }
 
-    private fun parseContainerConfig(jsonString: String): ContainerData {
+    private fun parseContainerConfig(jsonString: String, packageName: String = BuildConfig.APPLICATION_ID): ContainerData {
         if (jsonString.length > MAX_CONFIG_JSON_SIZE) {
             throw IllegalArgumentException("Container configuration JSON too large (max ${MAX_CONFIG_JSON_SIZE / 1000}KB)")
         }
@@ -232,7 +244,11 @@ object IntentLaunchManager {
         val config = ContainerData(
             name = if (json.has("name")) json.getString("name") else "",
             screenSize = if (json.has("screenSize")) json.getString("screenSize") else PluviaApp.getDefaultScreenSize(),
-            envVars = if (json.has("envVars")) json.getString("envVars") else Container.DEFAULT_ENV_VARS,
+            envVars = if (json.has("envVars")) {
+                PackagePathRelocator.relocateEnvVars(json.getString("envVars"), packageName)
+            } else {
+                Container.DEFAULT_ENV_VARS
+            },
             graphicsDriver = if (json.has("graphicsDriver")) json.getString("graphicsDriver") else Container.DEFAULT_GRAPHICS_DRIVER,
             graphicsDriverVersion = if (json.has("graphicsDriverVersion")) json.getString("graphicsDriverVersion") else "",
             dxwrapper = if (json.has("dxwrapper")) json.getString("dxwrapper") else Container.DEFAULT_DXWRAPPER,

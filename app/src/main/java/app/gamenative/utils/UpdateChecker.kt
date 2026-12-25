@@ -3,6 +3,7 @@ package app.gamenative.utils
 import android.content.Context
 import app.gamenative.BuildConfig
 import app.gamenative.Constants
+import com.winlator.core.PackagePathRelocator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -18,7 +19,7 @@ data class UpdateInfo(
     val versionCode: Int,
     val versionName: String,
     val downloadUrl: String,
-    val releaseNotes: String? = null
+    val releaseNotes: String? = null,
 )
 
 object UpdateChecker {
@@ -27,7 +28,15 @@ object UpdateChecker {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    internal fun isUpstreamUpdateChannel(applicationId: String): Boolean =
+        applicationId == PackagePathRelocator.UPSTREAM_PACKAGE ||
+            applicationId == "${PackagePathRelocator.UPSTREAM_PACKAGE}.gold"
+
     suspend fun checkForUpdate(context: Context): UpdateInfo? = withContext(Dispatchers.IO) {
+        if (!isUpstreamUpdateChannel(BuildConfig.APPLICATION_ID)) {
+            Timber.d("Skipping upstream update check for applicationId=%s", BuildConfig.APPLICATION_ID)
+            return@withContext null
+        }
         try {
             // An XR build says so, and the server answers with the XR APK of the release.
             val xr = if (BuildConfig.XR_BUILD) "&xr=true" else ""
@@ -37,7 +46,7 @@ object UpdateChecker {
                 .build()
 
             val response = httpClient.newCall(request).execute()
-            
+
             if (response.isSuccessful) {
                 val body = response.body?.string()
                 if (body != null) {

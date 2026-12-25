@@ -89,6 +89,16 @@ object PackagePathRelocator {
         0,
     )
     private val STEAM_BOOTSTRAP_PATH_FMT = "/data/data/%s/files/".toByteArray(Charsets.US_ASCII)
+    private val UPSTREAM_ENV_PATH_REGEX = Regex("""(/data/(?:data|user/0)/)app\.gamenative(?=/|$|[\s:;,"'])""")
+
+    @JvmStatic
+    fun relocateEnvVars(envVars: String, packageName: String): String {
+        if (envVars.isEmpty() || packageName.isBlank() || packageName == UPSTREAM_PACKAGE) return envVars
+        if (!envVars.contains(UPSTREAM_PACKAGE)) return envVars
+        return UPSTREAM_ENV_PATH_REGEX.replace(envVars) { match ->
+            "${match.groupValues[1]}$packageName"
+        }
+    }
 
     internal fun canonicalizeAndroidDataPath(path: String): String {
         val normalized = path.trimEnd('/')

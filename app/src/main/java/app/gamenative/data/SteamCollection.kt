@@ -13,5 +13,7 @@ data class SteamCollection(
         // but these ids are stable across languages.
         const val ID_FAVORITE = "favorite"
         const val ID_HIDDEN = "hidden"
+
+        const val ID_UNCATEGORIZED = "gamenative:uncategorized"
     }
 }

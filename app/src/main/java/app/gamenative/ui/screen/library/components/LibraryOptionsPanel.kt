@@ -366,8 +366,7 @@ fun LibraryOptionsPanel(
                                     titleRes = R.string.steam_collections_title,
                                     loadingRes = R.string.steam_collections_loading,
                                     clearRes = R.string.steam_collections_clear,
-                                    // No static collections to list, but still explain why (offline /
-                                    // only smart collections) so the section doesn't look broken.
+                                    uncategorizedRes = R.string.steam_collections_uncategorized,
                                     messageRes = buildList {
                                         if (isOffline) add(R.string.steam_collections_offline)
                                         if (skippedDynamicCollections) {
@@ -436,6 +435,7 @@ private fun CollectionFilterSection(
     @StringRes loadingRes: Int,
     @StringRes clearRes: Int,
     @StringRes emptyRes: Int? = null,
+    @StringRes uncategorizedRes: Int? = null,
     messageRes: List<Int> = emptyList(),
     onToggle: (String) -> Unit,
     onClear: () -> Unit,
@@ -489,7 +489,7 @@ private fun CollectionFilterSection(
                         )
                     }
                 }
-                collections.isEmpty() -> {
+                collections.isEmpty() && uncategorizedRes == null -> {
                     val messages = messageRes.ifEmpty { listOfNotNull(emptyRes) }
                     messages.forEach { message -> CollectionFilterMessage(message) }
                 }
@@ -507,6 +507,15 @@ private fun CollectionFilterSection(
                                 selected = collection.id in selectedIds,
                                 onClick = { onToggle(collection.id) },
                                 trailingText = counts[collection.id]?.toString(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (uncategorizedRes != null) {
+                            OptionListItem(
+                                text = stringResource(uncategorizedRes),
+                                selected = SteamCollection.ID_UNCATEGORIZED in selectedIds,
+                                onClick = { onToggle(SteamCollection.ID_UNCATEGORIZED) },
+                                trailingText = counts[SteamCollection.ID_UNCATEGORIZED]?.toString(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -568,7 +577,11 @@ private fun Preview_LibraryOptionsPanel() {
                         SteamCollection(id = "rpg", name = "RPGs", appIds = setOf(292030)),
                     ),
                     selectedSteamCollectionIds = setOf("fav"),
-                    steamCollectionCounts = mapOf("fav" to 2, "rpg" to 1),
+                    steamCollectionCounts = mapOf(
+                        "fav" to 2,
+                        "rpg" to 1,
+                        SteamCollection.ID_UNCATEGORIZED to 3,
+                    ),
                     skippedDynamicCollections = true,
                     isSteamConnected = true,
                     hasSteamCredentials = true,

@@ -382,7 +382,11 @@ class LibraryViewModel @Inject constructor(
                 steamCollections = collections
                 // Reconcile the persisted selection against freshly-loaded collections.
                 val current = _state.value.selectedSteamCollectionIds
-                val recon = SteamCollectionFilter.reconcile(current, collections)
+                val recon = SteamCollectionFilter.reconcile(
+                    current,
+                    collections,
+                    includeUncategorized = true,
+                )
                 if (recon.removedAny) {
                     PrefManager.librarySteamCollections = recon.cleaned
                 }
@@ -973,12 +977,10 @@ class LibraryViewModel @Inject constructor(
                 }
                 .toList()
 
-            // Apply the Steam collection filter — union/OR, fail-open (see SteamCollectionFilter).
-            // Curated-list selections use the same rules, then passesAll intersects the sections.
-            // Resolve the allowed app-id set once for the whole pass instead of per app.
-            val allowedSteamAppIds = SteamCollectionFilter.allowedAppIds(
+            val steamCollectionMatcher = SteamCollectionFilter.compile(
                 selectedIds = currentState.selectedSteamCollectionIds,
                 collections = steamCollections,
+                includeUncategorized = true,
             )
             // Default hidden filtering: hidden Steam games stay out unless the setting is on or the
             // Hidden collection is explicitly selected. Unloaded collections fail open (empty set).
@@ -1004,6 +1006,7 @@ class LibraryViewModel @Inject constructor(
                 collections = steamCollections,
                 visibleAppIds = visibleAppIds,
                 preHiddenAppIds = preHiddenAppIds,
+                includeUncategorized = true,
             )
 
             // Curated-list counts use the same visible set as the rendered library. Unlike the
@@ -1012,13 +1015,13 @@ class LibraryViewModel @Inject constructor(
                 collection.id to visibleAppIds.count { it in collection.appIds }
             } ?: emptyMap()
 
-            val allowedCuratedAppIds = SteamCollectionFilter.allowedAppIds(
+            val curatedListMatcher = SteamCollectionFilter.compile(
                 selectedIds = currentState.selectedCuratedListIds,
                 collections = curatedLists,
             )
             val steamFilteredBeforeCompatibility: List<SteamApp> = steamOwnerTypeFiltered
                 .filter { app ->
-                    SteamCollectionFilter.passesAll(app.id, allowedSteamAppIds, allowedCuratedAppIds)
+                    SteamCollectionFilter.passesAll(app.id, steamCollectionMatcher, curatedListMatcher)
                 }
                 .filter { item ->
                     HiddenGameFilter.passesSteam(
@@ -1391,7 +1394,7 @@ class LibraryViewModel @Inject constructor(
             // A Steam collection can only contain Steam apps, so when one is selected the non-Steam
             // sources can't match it — keep them out of the combined list (and their tab counts).
             // Curated lists have the same source restriction.
-            val steamListFilterSelected = allowedSteamAppIds != null || allowedCuratedAppIds != null
+            val steamListFilterSelected = steamCollectionMatcher.isActive || curatedListMatcher.isActive
 
             val favoriteIds = FavoritesManager.favorites.value
 

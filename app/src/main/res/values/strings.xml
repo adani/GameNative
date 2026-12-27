@@ -148,6 +148,7 @@
     <string name="steam_collections_loading">Loading collections…</string>
     <string name="steam_collections_offline">Showing last synced collections. Connect to update.</string>
     <string name="steam_collections_clear">Clear</string>
+    <string name="steam_collections_uncategorized">Uncategorized</string>
     <string name="steam_collections_smart_unsupported">Only standard collections are shown. Smart collections aren\'t supported yet.</string>
 
     <string name="curated_lists_title">Steam curated lists</string>

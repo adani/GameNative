@@ -48,16 +48,100 @@ class SteamCollectionFilterTest {
         assertFalse(r.removedAny)
     }
 
-    @Test fun allowedAppIdsNullForFailOpenCases() {
-        // null collections, empty selection, and selection matching no known collection all show all.
-        assertEquals(null, SteamCollectionFilter.allowedAppIds(setOf("fav"), collections = null))
-        assertEquals(null, SteamCollectionFilter.allowedAppIds(emptySet(), all))
-        assertEquals(null, SteamCollectionFilter.allowedAppIds(setOf("gone"), all))
+    @Test fun compileAllowAllForFailOpenCases() {
+        assertFalse(SteamCollectionFilter.compile(setOf("fav"), collections = null).isActive)
+        assertFalse(SteamCollectionFilter.compile(emptySet(), all).isActive)
+        assertFalse(SteamCollectionFilter.compile(setOf("gone"), all).isActive)
+        assertEquals(SteamCollectionFilter.Matcher.AllowAll, SteamCollectionFilter.compile(setOf("fav"), collections = null))
+        assertEquals(SteamCollectionFilter.Matcher.AllowAll, SteamCollectionFilter.compile(emptySet(), all))
+        assertEquals(SteamCollectionFilter.Matcher.AllowAll, SteamCollectionFilter.compile(setOf("gone"), all))
     }
 
-    @Test fun allowedAppIdsUnionsSelectedCollections() {
-        assertEquals(setOf(440, 570), SteamCollectionFilter.allowedAppIds(setOf("fav"), all))
-        assertEquals(setOf(440, 570, 730), SteamCollectionFilter.allowedAppIds(setOf("fav", "sht"), all))
+    @Test fun compileUnionsSelectedCollections() {
+        val favOnly = SteamCollectionFilter.compile(setOf("fav"), all)
+        assertTrue(favOnly.isActive)
+        assertTrue(favOnly.matches(440))
+        assertTrue(favOnly.matches(570))
+        assertFalse(favOnly.matches(730))
+
+        val both = SteamCollectionFilter.compile(setOf("fav", "sht"), all)
+        assertTrue(both.isActive)
+        assertTrue(both.matches(440))
+        assertTrue(both.matches(570))
+        assertTrue(both.matches(730))
+        assertFalse(both.matches(999))
+
+        val uncategorized = SteamCollectionFilter.compile(
+            setOf(SteamCollection.ID_UNCATEGORIZED),
+            all,
+            includeUncategorized = true,
+        )
+        assertTrue(uncategorized.isActive)
+    }
+
+    @Test fun uncategorizedAloneKeepsOnlyAppsNotInAnyCollectionIncludingHidden() {
+        val hidden = SteamCollection(SteamCollection.ID_HIDDEN, "Hidden", setOf(880))
+        val collections = listOf(favorites, shooters, hidden)
+        val sel = setOf(SteamCollection.ID_UNCATEGORIZED)
+
+        assertTrue(SteamCollectionFilter.passes(999, sel, collections, includeUncategorized = true))
+        assertFalse(SteamCollectionFilter.passes(440, sel, collections, includeUncategorized = true))
+        assertFalse(SteamCollectionFilter.passes(730, sel, collections, includeUncategorized = true))
+        assertFalse(SteamCollectionFilter.passes(880, sel, collections, includeUncategorized = true))
+    }
+
+    @Test fun uncategorizedUnionsWithNamedCollection() {
+        val sel = setOf(SteamCollection.ID_UNCATEGORIZED, "sht")
+
+        assertTrue(SteamCollectionFilter.passes(999, sel, all, includeUncategorized = true))
+        assertTrue(SteamCollectionFilter.passes(730, sel, all, includeUncategorized = true))
+        assertFalse(SteamCollectionFilter.passes(440, sel, all, includeUncategorized = true))
+    }
+
+    @Test fun uncategorizedWithEmptyCollectionsKeepsAllApps() {
+        val sel = setOf(SteamCollection.ID_UNCATEGORIZED)
+        assertTrue(SteamCollectionFilter.passes(440, sel, emptyList(), includeUncategorized = true))
+        assertTrue(SteamCollectionFilter.passes(999, sel, emptyList(), includeUncategorized = true))
+    }
+
+    @Test fun uncategorizedWithNullCollectionsFailsOpen() {
+        val sel = setOf(SteamCollection.ID_UNCATEGORIZED)
+        assertEquals(
+            SteamCollectionFilter.Matcher.AllowAll,
+            SteamCollectionFilter.compile(sel, collections = null, includeUncategorized = true),
+        )
+        assertTrue(SteamCollectionFilter.passes(440, sel, collections = null, includeUncategorized = true))
+    }
+
+    @Test fun includeUncategorizedFalseIgnoresUncategorizedId() {
+        val sel = setOf(SteamCollection.ID_UNCATEGORIZED)
+        assertEquals(
+            SteamCollectionFilter.Matcher.AllowAll,
+            SteamCollectionFilter.compile(sel, all, includeUncategorized = false),
+        )
+        assertTrue(SteamCollectionFilter.passes(440, sel, all, includeUncategorized = false))
+
+        val r = SteamCollectionFilter.reconcile(sel, all, includeUncategorized = false)
+        assertEquals(emptySet<String>(), r.cleaned)
+        assertTrue(r.removedAny)
+    }
+
+    @Test fun reconcilePreservesUncategorizedWhenEnabledAndDropsDeletedIds() {
+        val r = SteamCollectionFilter.reconcile(
+            setOf(SteamCollection.ID_UNCATEGORIZED, "gone"),
+            all,
+            includeUncategorized = true,
+        )
+        assertEquals(setOf(SteamCollection.ID_UNCATEGORIZED), r.cleaned)
+        assertTrue(r.removedAny)
+
+        val emptyCollectionsRecon = SteamCollectionFilter.reconcile(
+            setOf(SteamCollection.ID_UNCATEGORIZED),
+            emptyList(),
+            includeUncategorized = true,
+        )
+        assertEquals(setOf(SteamCollection.ID_UNCATEGORIZED), emptyCollectionsRecon.cleaned)
+        assertFalse(emptyCollectionsRecon.removedAny)
     }
 
     @Test fun visibleCollectionCountsKeepHiddenCollectionFullButExcludeHiddenElsewhere() {
@@ -72,22 +156,65 @@ class SteamCollectionFilterTest {
 
         assertEquals(2, counts[SteamCollection.ID_HIDDEN]) // full count, includes the hidden game
         assertEquals(2, counts["fav"]) // excludes the hidden game, so the badge matches the list
+        assertFalse(SteamCollection.ID_UNCATEGORIZED in counts)
+    }
+
+    @Test fun visibleCollectionCountsUncategorizedCountsOnlyVisibleUncategorizedApps() {
+        val hidden = SteamCollection(SteamCollection.ID_HIDDEN, "Hidden", setOf(570, 880))
+        val favorites = SteamCollection("fav", "Favorites", setOf(440))
+
+        val counts = SteamCollectionFilter.visibleCollectionCounts(
+            collections = listOf(hidden, favorites),
+            visibleAppIds = listOf(440, 999, 1000),
+            preHiddenAppIds = listOf(440, 570, 880, 999, 1000),
+            includeUncategorized = true,
+        )
+
+        assertEquals(2, counts[SteamCollection.ID_UNCATEGORIZED])
+
+        val emptyCounts = SteamCollectionFilter.visibleCollectionCounts(
+            collections = emptyList(),
+            visibleAppIds = listOf(440, 999),
+            preHiddenAppIds = listOf(440, 570, 999),
+            includeUncategorized = true,
+        )
+        assertEquals(2, emptyCounts[SteamCollection.ID_UNCATEGORIZED])
     }
 
     @Test fun visibleCollectionCountsAreEmptyWhenCollectionsNotLoaded() {
         assertEquals(
             emptyMap<String, Int>(),
-            SteamCollectionFilter.visibleCollectionCounts(null, listOf(440), listOf(440)),
+            SteamCollectionFilter.visibleCollectionCounts(null, listOf(440), listOf(440), includeUncategorized = true),
         )
     }
 
     @Test fun passesAllRequiresMembershipInEveryActiveGroup() {
-        assertTrue(SteamCollectionFilter.passesAll(570, setOf(440, 570), setOf(570, 730)))
-        assertFalse(SteamCollectionFilter.passesAll(440, setOf(440, 570), setOf(570, 730)))
+        val first = SteamCollectionFilter.compile(setOf("fav"), all)
+        val curated = listOf(SteamCollection("cur", "Curated", setOf(570, 730)))
+        val second = SteamCollectionFilter.compile(setOf("cur"), curated)
+        assertTrue(SteamCollectionFilter.passesAll(570, first, second))
+        assertFalse(SteamCollectionFilter.passesAll(440, first, second))
+    }
+
+    @Test fun passesAllIntersectsUncategorizedSteamMatcherWithCuratedMatcher() {
+        val steamMatcher = SteamCollectionFilter.compile(
+            setOf(SteamCollection.ID_UNCATEGORIZED),
+            all,
+            includeUncategorized = true,
+        )
+        val curated = listOf(SteamCollection("cur", "Curated", setOf(440, 999)))
+        val curatedMatcher = SteamCollectionFilter.compile(setOf("cur"), curated)
+
+        assertTrue(SteamCollectionFilter.passesAll(999, steamMatcher, curatedMatcher))
+        assertFalse(SteamCollectionFilter.passesAll(440, steamMatcher, curatedMatcher))
+        assertFalse(SteamCollectionFilter.passesAll(1000, steamMatcher, curatedMatcher))
     }
 
     @Test fun passesAllIgnoresInactiveGroups() {
-        assertTrue(SteamCollectionFilter.passesAll(440, setOf(440, 570), null))
-        assertTrue(SteamCollectionFilter.passesAll(999, null, null))
+        val first = SteamCollectionFilter.compile(setOf("fav"), all)
+        val allowAll = SteamCollectionFilter.Matcher.AllowAll
+        assertTrue(SteamCollectionFilter.passesAll(440, first, allowAll))
+        assertFalse(SteamCollectionFilter.passesAll(999, first, allowAll))
+        assertTrue(SteamCollectionFilter.passesAll(999, allowAll, allowAll))
     }
 }

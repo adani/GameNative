@@ -19,7 +19,8 @@
         "id": "RADV Xclipse (Mesa 27.0.0-devel-1fb017b)",
         "name": "radv-xclipse-27.0.0-devel-1fb017b",
         "url": "https://downloads.gamenative.app/drivers/radv-xclipse-27.0.0-devel-1fb017b.zip",
-        "variant": "bionic"
+        "variant": "bionic",
+        "gpu": "xclipse"
       },
       {
         "id": "Turnip Gen8 V41",
@@ -1047,6 +1048,12 @@
         "id": "proton-11.0-3-arm64ec-9",
         "name": "Proton 11.0-3 ARM64ec (9)",
         "url": "https://downloads.gamenative.app/proton-11.0-3-arm64ec-9.wcp",
+        "variant": "bionic"
+      },
+      {
+        "id": "proton-11.0-3-arm64ec-11",
+        "name": "Proton 11.0-3 ARM64ec (11)",
+        "url": "https://downloads.gamenative.app/proton-11.0-3-arm64ec-11.wcp",
         "variant": "bionic"
       }
     ],

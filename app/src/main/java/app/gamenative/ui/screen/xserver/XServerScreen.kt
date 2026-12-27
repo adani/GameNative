@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -444,6 +445,12 @@ internal fun parseScreenSize(screenSize: String): Pair<Int, Int>? {
     val height = parts[1].trim().toIntOrNull() ?: return null
     if (width <= 0 || height <= 0) return null
     return width to height
+}
+
+/** Pixels a landscape session is lifted by when the soft keyboard is up: just enough for the last touched point (in the view's own coordinates) to clear the keyboard, never more than the keyboard's height; portrait layouts keep their own arrangement. */
+internal fun landscapeImeShift(isPortrait: Boolean, imeBottom: Int, touchY: Int, viewHeight: Int): Int {
+    if (isPortrait || imeBottom <= 0) return 0
+    return (touchY - (viewHeight - imeBottom)).coerceIn(0, imeBottom)
 }
 
 internal fun portraitGameHostHeight(
@@ -1352,14 +1359,9 @@ fun XServerScreen(
             if (anchor.windowToken != null) {
                 val show = {
                     if (PrefManager.usageAnalyticsEnabled) PostHog.capture(event = analyticsEvent)
-                    val isExternalDisplaySession =
-                        (anchor.display?.displayId ?: Display.DEFAULT_DISPLAY) != Display.DEFAULT_DISPLAY
-
-                    if (isExternalDisplaySession) {
-                        ui.imeInputReceiver?.showKeyboard() ?: imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
-                    } else {
-                        imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
-                    }
+                    // The receiver is an editor: it gives the IME an EditorInfo (a plain text field), without
+                    // which the keyboard opens in raw key mode and hides its language switch.
+                    ui.imeInputReceiver?.showKeyboard() ?: imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
                 }
                 if (Build.VERSION.SDK_INT > 29) {
                     anchor.postDelayed({ show() }, 500)  // Pixel/Android-12+ quirk
@@ -2077,12 +2079,23 @@ fun XServerScreen(
     }
 
     val isPortrait = container.isPortraitMode
+    val density = LocalDensity.current
+    val imeInsets = androidx.compose.foundation.layout.WindowInsets.ime
     // var launchedView by rememberSaveable { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxSize()) {
         key(isPortrait) {
         AndroidView(
         modifier = Modifier
             .fillMaxSize()
+            .offset {
+                val imeShift = landscapeImeShift(
+                    isPortrait,
+                    imeInsets.getBottom(density),
+                    ui.lastTouchY,
+                    view.height,
+                )
+                IntOffset(0, -imeShift)
+            }
             .pointerHoverIcon(PointerIcon.Default)
             .pointerInteropFilter { event ->
                 val hud = ui.performanceHudView
@@ -2158,6 +2171,8 @@ fun XServerScreen(
                         }
                     }
                 }
+
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) ui.lastTouchY = event.y.toInt()
 
                 val radialMenuHandled = PluviaApp.radialMenuCoordinator?.onHostTouchEvent(event) == true
                 if (radialMenuHandled) return@pointerInteropFilter true
@@ -2298,14 +2313,8 @@ fun XServerScreen(
                     val anchor = PluviaApp.touchpadView ?: return@setShowKeyboardCallback
                     anchor.post {
                         if (anchor.windowToken == null) return@post
-                        val isExternalDisplaySession =
-                            (anchor.display?.displayId ?: android.view.Display.DEFAULT_DISPLAY) != android.view.Display.DEFAULT_DISPLAY
-                        if (isExternalDisplaySession) {
-                            ui.imeInputReceiver?.showKeyboard()
-                                ?: imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
-                        } else {
-                            imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
-                        }
+                        ui.imeInputReceiver?.showKeyboard()
+                            ?: imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
                     }
                 }
 
@@ -6754,7 +6763,13 @@ private suspend fun extractDXWrapperFiles(
                 )!!.dxvk,
             )
             Timber.i("Extracting DXVK/D8VK DLLs for dxwrapper: $dxwrapper")
-            val restored = if (vkd3d == null) arrayOf("d3d12.dll", "d3d12core.dll", "ddraw.dll") else arrayOf("ddraw.dll")
+            // DXVK 2.x ships no d3d10.dll / d3d10_1.dll: put Wine's back so a 1.x copy left from an earlier
+            // version does not import D3D10CoreCreateDevice@20 from the new d3d10core.dll. A 1.x package overwrites them again.
+            val restored = if (vkd3d == null) {
+                arrayOf("d3d10.dll", "d3d10_1.dll", "d3d12.dll", "d3d12core.dll", "ddraw.dll")
+            } else {
+                arrayOf("d3d10.dll", "d3d10_1.dll", "ddraw.dll")
+            }
             restoreOriginalDllFiles(context, container, containerManager, imageFs, *restored)
             val dxvkFallback = ManifestComponentHelper.bundledDxvkFallback(
                 dxvk.substringAfter('-'), vkd3d != null, DefaultVersion.DXVK_BUNDLED,

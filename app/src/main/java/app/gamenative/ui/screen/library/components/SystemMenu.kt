@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalFoundationApi::class)
+
 package app.gamenative.ui.screen.library.components
 
 import android.content.res.Configuration
@@ -293,7 +295,6 @@ private const val SHORT_WINDOW_DP = 450
  * Full-screen System Menu
  * Opens with START button, shows profile and system settings
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SystemMenu(
     isOpen: Boolean,

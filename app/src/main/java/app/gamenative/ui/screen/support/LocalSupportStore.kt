@@ -354,6 +354,8 @@ class LocalSupportStore(private val rootDir: File) {
                             put("filename", att.filename)
                             put("size", att.size ?: JSONObject.NULL)
                             put("url", att.url ?: JSONObject.NULL)
+                            put("local_path", att.localPath ?: JSONObject.NULL)
+                            put("timestamp_ms", att.timestampMs ?: JSONObject.NULL)
                         },
                     )
                 }
@@ -381,6 +383,8 @@ class LocalSupportStore(private val rootDir: File) {
                             filename = item.optString("filename", "file"),
                             size = if (!item.has("size") || item.isNull("size")) null else item.optLong("size"),
                             url = item.optStr("url"),
+                            localPath = item.optStr("local_path"),
+                            timestampMs = if (!item.has("timestamp_ms") || item.isNull("timestamp_ms")) null else item.optLong("timestamp_ms"),
                         ),
                     )
                 }

@@ -4691,7 +4691,11 @@ private fun setupXEnvironment(
         wineLogDir.mkdirs()
         logFile = File(wineLogDir, if (debugRun) "debug_run_$appId.log" else "wine_debug.log")
         if (logFile.exists()) logFile.delete()
-        if (debugRun) DebugReportUtils.startLogcatCapture(context, appId)
+        if (debugRun) {
+            DebugReportUtils.startLogcatCapture(context, appId)
+        } else {
+            DebugReportUtils.recordWineDebugLogOwner(context, appId)
+        }
     }
 
     GuestOutputTail.reset()

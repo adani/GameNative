@@ -23,9 +23,34 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 object DebugReportUtils {
+
+    enum class RunLogSource {
+        DEBUG_SESSION,
+        WINE_DEBUG_LOG,
+        DIAGNOSTICS_LOG,
+    }
+
+    data class LatestRunLog(
+        val appId: String,
+        val source: RunLogSource,
+        val timestampMs: Long,
+        val displayName: String,
+        val reportDir: File?,
+        val primaryLogFile: File,
+        val sizeBytes: Long,
+        val attachedParts: List<String>,
+    )
+
+    data class PreparedReport(
+        val header: JSONObject,
+        val attachments: AiAgentModels.DiagnosticAttachments,
+        val latestLog: LatestRunLog?,
+    )
 
     private const val HEADER_FILE = "header.json"
     private const val LOG_FILE = "log.gz"
@@ -82,15 +107,69 @@ object DebugReportUtils {
 
     @Volatile
     private var logcatProcess: Process? = null
+    private val pendingReports = ConcurrentHashMap<String, Deferred<File?>>()
     private const val LOG_HEAD_BYTES = 1L * 1024 * 1024
     private const val LOG_TAIL_BYTES = 7L * 1024 * 1024
     private const val LOG_MAX_BYTES = LOG_HEAD_BYTES + LOG_TAIL_BYTES
+
+    fun registerPendingReport(appId: String, deferred: Deferred<File?>) {
+        pendingReports[appId] = deferred
+        deferred.invokeOnCompletion {
+            pendingReports.remove(appId, deferred)
+        }
+    }
+
+    suspend fun awaitPendingReport(appId: String): File? = pendingReports[appId]?.await()
 
     fun reportsDir(context: Context): File =
         File(context.getExternalFilesDir(null), "debug_reports")
 
     fun wineLogFile(context: Context, appId: String): File =
         File(context.getExternalFilesDir(null), "wine_logs/debug_run_$appId.log")
+
+    fun wineDebugLogFile(context: Context): File =
+        File(context.getExternalFilesDir(null), "wine_logs/wine_debug.log")
+
+    fun wineDebugMetaFile(context: Context): File =
+        File(context.getExternalFilesDir(null), "wine_logs/wine_debug.meta")
+
+    fun recordWineDebugLogOwner(context: Context, appId: String) {
+        runCatching {
+            val meta = wineDebugMetaFile(context)
+            meta.parentFile?.mkdirs()
+            meta.writeText(
+                JSONObject()
+                    .put("appId", appId)
+                    .put("updatedAt", System.currentTimeMillis())
+                    .toString(),
+            )
+        }.onFailure { e ->
+            Timber.w(e, "DebugReportUtils: Failed to record wine_debug.log owner for %s", appId)
+        }
+    }
+
+    fun readWineDebugLogOwner(context: Context): String? = runCatching {
+        val meta = wineDebugMetaFile(context)
+        if (!meta.isFile) return@runCatching null
+        JSONObject(meta.readText()).optString("appId", "").trim().ifEmpty { null }
+    }.getOrNull()
+
+    fun pruneOldReports(context: Context, appId: String, keep: Int = 2) {
+        if (keep < 0) return
+        val prefix = "${appId}_"
+        val dirs = reportsDir(context).listFiles()
+            ?.filter { dir ->
+                dir.isDirectory &&
+                    dir.name.startsWith(prefix) &&
+                    dir.name.removePrefix(prefix).toLongOrNull() != null
+            }
+            ?.sortedByDescending { it.name.removePrefix(prefix).toLong() }
+            ?: return
+        dirs.drop(keep).forEach { dir ->
+            runCatching { dir.deleteRecursively() }
+                .onFailure { e -> Timber.w(e, "DebugReportUtils: Failed to prune old report %s", dir.name) }
+        }
+    }
 
     fun dxvkLogDir(context: Context, appId: String): File =
         File(com.winlator.xenvironment.ImageFs.find(context).rootDir, "usr/tmp/dxvk_$appId")
@@ -177,6 +256,22 @@ object DebugReportUtils {
         null
     }
 
+    private fun applyMetadataToHeader(
+        header: JSONObject,
+        issueText: String,
+        intent: String? = null,
+        goals: List<String> = emptyList(),
+        symptoms: List<String> = emptyList(),
+    ) {
+        header.put("issueText", issueText)
+        val cleanIntent = intent?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanIntent != null) header.put("intent", cleanIntent) else header.remove("intent")
+        val cleanGoals = goals.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanGoals.isNotEmpty()) header.put("goals", JSONArray(cleanGoals)) else header.remove("goals")
+        val cleanSymptoms = symptoms.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanSymptoms.isNotEmpty()) header.put("symptoms", JSONArray(cleanSymptoms)) else header.remove("symptoms")
+    }
+
     fun writeReportMetadata(
         reportDir: File,
         issueText: String,
@@ -186,13 +281,7 @@ object DebugReportUtils {
     ): Boolean {
         return try {
             val header = readHeader(reportDir) ?: return false
-            header.put("issueText", issueText)
-            val cleanIntent = intent?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleanIntent != null) header.put("intent", cleanIntent) else header.remove("intent")
-            val cleanGoals = goals.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            if (cleanGoals.isNotEmpty()) header.put("goals", JSONArray(cleanGoals)) else header.remove("goals")
-            val cleanSymptoms = symptoms.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            if (cleanSymptoms.isNotEmpty()) header.put("symptoms", JSONArray(cleanSymptoms)) else header.remove("symptoms")
+            applyMetadataToHeader(header, issueText, intent, goals, symptoms)
             headerFile(reportDir).writeText(header.toString())
             true
         } catch (e: Exception) {
@@ -215,6 +304,141 @@ object DebugReportUtils {
                     attachmentsIn(dir).hasAny()
             }
             ?.maxByOrNull { it.name.removePrefix(prefix).toLong() }
+    }
+
+    suspend fun findLatestRunLog(context: Context, appId: String): LatestRunLog? = withContext(Dispatchers.IO) {
+        runCatching { awaitPendingReport(appId) }
+        val leftover = wineLogFile(context, appId)
+        if (leftover.isFile && leftover.length() > 0L) {
+            runCatching { createPendingReport(context, appId, interrupted = true) }
+                .onFailure { e -> Timber.w(e, "DebugReportUtils: Failed to finalize leftover log for %s", appId) }
+        }
+
+        val candidates = mutableListOf<LatestRunLog>()
+
+        val debugDir = newestReport(context, appId)
+        if (debugDir != null) {
+            val attachments = attachmentsIn(debugDir)
+            val primary = logFile(debugDir).takeIf { it.isFile && it.length() > 0L }
+                ?: attachments.existing().values.firstOrNull()
+            if (primary != null) {
+                val parsedTs = debugDir.name.removePrefix("${appId}_").toLongOrNull()
+                val timestampMs = if (parsedTs != null && parsedTs > 0L) parsedTs else primary.lastModified()
+                candidates += LatestRunLog(
+                    appId = appId,
+                    source = RunLogSource.DEBUG_SESSION,
+                    timestampMs = timestampMs,
+                    displayName = primary.name,
+                    reportDir = debugDir,
+                    primaryLogFile = primary,
+                    sizeBytes = primary.length(),
+                    attachedParts = attachments.partNames(),
+                )
+            }
+        }
+
+        val wineDebugFile = wineDebugLogFile(context)
+        if (wineDebugFile.isFile && wineDebugFile.length() > 0L) {
+            val owner = readWineDebugLogOwner(context)
+            val hasMeta = wineDebugMetaFile(context).exists()
+            val includeWineDebug = owner == appId || (!hasMeta && debugDir == null)
+            if (includeWineDebug) {
+                candidates += LatestRunLog(
+                    appId = appId,
+                    source = RunLogSource.WINE_DEBUG_LOG,
+                    timestampMs = wineDebugFile.lastModified(),
+                    displayName = wineDebugFile.name,
+                    reportDir = null,
+                    primaryLogFile = wineDebugFile,
+                    sizeBytes = wineDebugFile.length(),
+                    attachedParts = listOf(DebugRunParams.ATTACH_LOG),
+                )
+            }
+        }
+
+        val diagFile = runCatching { DiagnosticsLog.file(context, appId) }.getOrNull()
+        if (diagFile != null && diagFile.isFile && diagFile.length() > 0L) {
+            candidates += LatestRunLog(
+                appId = appId,
+                source = RunLogSource.DIAGNOSTICS_LOG,
+                timestampMs = diagFile.lastModified(),
+                displayName = diagFile.name,
+                reportDir = null,
+                primaryLogFile = diagFile,
+                sizeBytes = diagFile.length(),
+                attachedParts = listOf(DebugRunParams.ATTACH_CONTAINER_LOG),
+            )
+        }
+
+        candidates.maxByOrNull { it.timestampMs }
+    }
+
+    fun readLogTextForViewer(file: File, maxBytes: Long = 256L * 1024L): String {
+        if (!file.isFile) return "File not found: ${file.name}"
+        val limit = maxBytes.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        return try {
+            if (file.name.endsWith(".gz", ignoreCase = true)) {
+                val ring = ByteArray(limit)
+                var writePos = 0
+                var totalRead = 0L
+                val chunk = ByteArray(16 * 1024)
+                GZIPInputStream(file.inputStream().buffered()).use { gzip ->
+                    while (true) {
+                        val read = gzip.read(chunk)
+                        if (read <= 0) break
+                        totalRead += read
+                        if (read >= limit) {
+                            System.arraycopy(chunk, read - limit, ring, 0, limit)
+                            writePos = 0
+                        } else {
+                            val firstPart = minOf(read, limit - writePos)
+                            System.arraycopy(chunk, 0, ring, writePos, firstPart)
+                            val remaining = read - firstPart
+                            if (remaining > 0) {
+                                System.arraycopy(chunk, firstPart, ring, 0, remaining)
+                            }
+                            writePos = (writePos + read) % limit
+                        }
+                    }
+                }
+                val truncated = totalRead > limit
+                val tail = if (!truncated) {
+                    ring.copyOf(totalRead.toInt())
+                } else {
+                    ByteArray(limit).also { out ->
+                        val tailLen = limit - writePos
+                        System.arraycopy(ring, writePos, out, 0, tailLen)
+                        System.arraycopy(ring, 0, out, tailLen, writePos)
+                    }
+                }
+                formatViewerText(tail, truncated, (totalRead - limit).coerceAtLeast(0L))
+            } else {
+                val len = file.length()
+                val truncated = len > limit
+                val tail = readFileTailBytes(file, minOf(len, limit.toLong()))
+                formatViewerText(tail, truncated, (len - limit).coerceAtLeast(0L))
+            }
+        } catch (e: Exception) {
+            Timber.w(e, "DebugReportUtils: Failed to read log for viewer: %s", file.name)
+            "Failed to read log ${file.name}: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun formatViewerText(bytes: ByteArray, truncated: Boolean, truncatedBytes: Long): String {
+        val raw = String(bytes, StandardCharsets.UTF_8)
+        if (!truncated) return raw
+        val newlineIndex = raw.indexOf('\n')
+        val body = if (newlineIndex >= 0 && newlineIndex + 1 < raw.length) raw.substring(newlineIndex + 1) else raw
+        return "[... $truncatedBytes bytes truncated ...]\n$body"
+    }
+
+    fun copyLogTextToStream(file: File, out: OutputStream) {
+        if (file.name.endsWith(".gz", ignoreCase = true)) {
+            GZIPInputStream(file.inputStream().buffered()).use { it.copyTo(out) }
+        } else {
+            file.inputStream().buffered().use { it.copyTo(out) }
+        }
+        out.flush()
     }
 
     fun deleteReport(reportDir: File) {
@@ -326,6 +550,7 @@ object DebugReportUtils {
             headerFile(dir).writeText(header.toString())
             claimedLog.delete()
             Html5DebugRun.clearSidecar(context, appId)
+            pruneOldReports(context, appId)
 
             dir
         } catch (e: Exception) {
@@ -686,53 +911,143 @@ object DebugReportUtils {
         }
     }
 
-    private fun buildHeader(context: Context, appId: String, runParams: DebugRunParams?, interrupted: Boolean = false): JSONObject {
-        val container = ContainerUtils.getContainer(context, appId)
-
-        val gpu = try {
-            GPUInformation.getRenderer(context)
-        } catch (e: Exception) {
-            Timber.e(e, "DebugReportUtils: Failed to get GPU info")
-            "Unknown GPU"
+    private fun refreshLiveConfigs(context: Context, appId: String, header: JSONObject) {
+        val container = runCatching {
+            if (ContainerUtils.hasContainer(context, appId)) ContainerUtils.getContainer(context, appId) else null
+        }.getOrNull() ?: return
+        runCatching { JSONObject(container.containerJson) }.getOrNull()?.let { configs ->
+            if (configs.length() > 0) header.put("configs", configs)
         }
+    }
+
+    fun buildContextHeader(
+        context: Context,
+        appId: String,
+        issueText: String = "",
+        intent: String? = null,
+        goals: List<String> = emptyList(),
+        symptoms: List<String> = emptyList(),
+        runParams: DebugRunParams? = null,
+        interrupted: Boolean = false,
+    ): JSONObject {
+        val container = runCatching {
+            if (ContainerUtils.hasContainer(context, appId)) ContainerUtils.getContainer(context, appId) else null
+        }.getOrNull()
+
+        val gpu = runCatching {
+            GPUInformation.getRenderer(context)
+        }.onFailure { e ->
+            Timber.e(e, "DebugReportUtils: Failed to get GPU info")
+        }.getOrDefault("Unknown GPU")
 
         // the session figures are written at a normal exit, so after a kill they still describe the previous session
-        val avgFps = if (interrupted) null else container.getSessionMetadata("avg_fps", "").toFloatOrNull()
-        val sessionLengthSec = if (interrupted) null else container.getSessionMetadata("session_length_sec", "").toIntOrNull()
-        val totalFrames = if (interrupted) null else container.getSessionMetadata("total_frames", "").toLongOrNull()
+        val avgFps = if (interrupted || container == null) null else container.getSessionMetadata("avg_fps", "").toFloatOrNull()
+        val sessionLengthSec = if (interrupted || container == null) null else container.getSessionMetadata("session_length_sec", "").toIntOrNull()
+        val totalFrames = if (interrupted || container == null) null else container.getSessionMetadata("total_frames", "").toLongOrNull()
 
-        return JSONObject().apply {
-            put("gameName", ContainerUtils.resolveGameName(appId))
+        val header = JSONObject().apply {
+            put("gameName", runCatching { ContainerUtils.resolveGameName(appId) }.getOrDefault(appId))
             put("appId", appId)
-            put("deviceName", HardwareUtils.getMachineName())
+            put("deviceName", runCatching { HardwareUtils.getMachineName() }.getOrDefault(Build.MODEL.orEmpty()))
             put("deviceModel", Build.MODEL)
             put("deviceManufacturer", Build.MANUFACTURER)
-            put("socName", HardwareUtils.getSOCName() ?: JSONObject.NULL)
+            put("socName", runCatching { HardwareUtils.getSOCName() }.getOrNull() ?: JSONObject.NULL)
             put("gpuName", gpu)
             put("androidVersion", Build.VERSION.RELEASE)
             put("appVersion", BuildConfig.VERSION_NAME)
-            put("configs", JSONObject(container.containerJson))
+            if (container != null) {
+                put("configs", JSONObject(container.containerJson))
+            }
             if (avgFps != null) put("avgFps", avgFps.toDouble()) else put("avgFps", JSONObject.NULL)
             if (sessionLengthSec != null) put("sessionLengthSec", sessionLengthSec) else put("sessionLengthSec", JSONObject.NULL)
             if (totalFrames != null) put("totalFrames", totalFrames) else put("totalFrames", JSONObject.NULL)
             put("runParams", (runParams ?: DebugRunParams()).toJson())
-            runCatching { GameFileDetection.properties(container) }.getOrNull()?.forEach { (key, value) ->
-                put(key, if (value is List<*>) JSONArray(value) else value)
+            if (container != null) {
+                runCatching { GameFileDetection.properties(container) }.getOrNull()?.forEach { (key, value) ->
+                    put(key, if (value is List<*>) JSONArray(value) else value)
+                }
+                val appliedFile = SupportSuggestionApplier.appliedRecordFile(container)
+                if (appliedFile.exists()) {
+                    runCatching { JSONObject(appliedFile.readText()) }.getOrNull()?.let { put("appliedSuggestion", it) }
+                }
+                val patchFile = SupportPatchApplier.appliedRecordFile(container)
+                if (patchFile.exists()) {
+                    runCatching { JSONObject(patchFile.readText()) }.getOrNull()?.let { put("appliedPatch", it) }
+                }
+                val componentFile = SupportComponentApplier.appliedRecordFile(container)
+                if (componentFile.exists()) {
+                    runCatching { JSONObject(componentFile.readText()) }.getOrNull()?.let { put("appliedComponent", it) }
+                }
             }
-            val appliedFile = SupportSuggestionApplier.appliedRecordFile(container)
-            if (appliedFile.exists()) {
-                runCatching { JSONObject(appliedFile.readText()) }.getOrNull()?.let { put("appliedSuggestion", it) }
+        }
+        if (issueText.isNotBlank() || !intent.isNullOrBlank() || goals.isNotEmpty() || symptoms.isNotEmpty()) {
+            applyMetadataToHeader(header, issueText, intent, goals, symptoms)
+        }
+        return header
+    }
+
+    suspend fun prepareReportForSubmission(
+        context: Context,
+        appId: String,
+        latestLog: LatestRunLog?,
+        issueText: String = "",
+        intent: String? = null,
+        goals: List<String> = emptyList(),
+        symptoms: List<String> = emptyList(),
+    ): PreparedReport = withContext(Dispatchers.IO) {
+        when {
+            latestLog?.reportDir != null && latestLog.reportDir.isDirectory -> {
+                val dir = latestLog.reportDir
+                val header = readHeader(dir) ?: buildContextHeader(context, appId, issueText, intent, goals, symptoms)
+                refreshLiveConfigs(context, appId, header)
+                applyMetadataToHeader(header, issueText, intent, goals, symptoms)
+                runCatching { headerFile(dir).writeText(header.toString()) }
+                val attachments = attachmentsIn(dir)
+                PreparedReport(header, attachments, latestLog.copy(attachedParts = attachments.partNames()))
             }
-            val patchFile = SupportPatchApplier.appliedRecordFile(container)
-            if (patchFile.exists()) {
-                runCatching { JSONObject(patchFile.readText()) }.getOrNull()?.let { put("appliedPatch", it) }
+            latestLog != null && latestLog.reportDir == null && latestLog.primaryLogFile.isFile && latestLog.primaryLogFile.length() > 0L -> {
+                val dir = File(reportsDir(context), "${appId}_${latestLog.timestampMs}")
+                val alreadyPackaged = dir.isDirectory && headerFile(dir).exists() && attachmentsIn(dir).hasAny()
+                val header = if (alreadyPackaged) {
+                    readHeader(dir) ?: buildContextHeader(context, appId, issueText, intent, goals, symptoms)
+                } else {
+                    dir.mkdirs()
+                    compressLog(latestLog.primaryLogFile, logFile(dir))
+                    val built = buildContextHeader(context, appId, issueText, intent, goals, symptoms)
+                    val nowMs = System.currentTimeMillis()
+                    packageContainerLog(context, appId, built, latestLog.primaryLogFile, dir)
+                    packageDxvkLogs(context, appId, dxvkLogDir(context, appId), nowMs, dir)
+                    packageGameLogs(context, appId, dxvkLogDir(context, appId), nowMs, dir)
+                    built
+                }
+                refreshLiveConfigs(context, appId, header)
+                applyMetadataToHeader(header, issueText, intent, goals, symptoms)
+                headerFile(dir).writeText(header.toString())
+                pruneOldReports(context, appId)
+                val attachments = attachmentsIn(dir)
+                val primary = logFile(dir).takeIf { it.isFile && it.length() > 0L } ?: latestLog.primaryLogFile
+                val updatedLog = latestLog.copy(
+                    reportDir = dir,
+                    primaryLogFile = primary,
+                    sizeBytes = primary.length(),
+                    attachedParts = attachments.partNames(),
+                )
+                PreparedReport(header, attachments, updatedLog)
             }
-            val componentFile = SupportComponentApplier.appliedRecordFile(container)
-            if (componentFile.exists()) {
-                runCatching { JSONObject(componentFile.readText()) }.getOrNull()?.let { put("appliedComponent", it) }
+            else -> {
+                val header = buildContextHeader(context, appId, issueText, intent, goals, symptoms)
+                PreparedReport(header, AiAgentModels.DiagnosticAttachments.EMPTY, null)
             }
         }
     }
+
+    private fun buildHeader(context: Context, appId: String, runParams: DebugRunParams?, interrupted: Boolean = false): JSONObject =
+        buildContextHeader(
+            context = context,
+            appId = appId,
+            runParams = runParams,
+            interrupted = interrupted,
+        )
 
     private fun compressLog(source: File, destination: File, maxBytes: Long = LOG_MAX_BYTES) {
         GZIPOutputStream(destination.outputStream().buffered()).use { out ->

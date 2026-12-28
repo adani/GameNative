@@ -144,7 +144,13 @@ object SupportApi {
             get() = progress?.active ?: (state == STATE_WAITING)
     }
 
-    data class Attachment(val filename: String, val size: Long?, val url: String?)
+    data class Attachment(
+        val filename: String,
+        val size: Long?,
+        val url: String?,
+        val localPath: String? = null,
+        val timestampMs: Long? = null,
+    )
 
     sealed class Notice {
         data class Upgrade(val reason: String, val resetsAt: Long? = null, val message: String? = null) : Notice()

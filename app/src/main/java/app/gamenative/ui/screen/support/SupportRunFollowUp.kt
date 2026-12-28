@@ -147,7 +147,6 @@ object SupportRunFollowUp {
         }
         withContext(Dispatchers.IO) {
             val header = DebugReportUtils.readHeader(dir)
-            DebugReportUtils.deleteReport(dir)
             SupportAppliedRun.recordReportedRun(context, current.appId, header)
         }
         SupportSession.clearRun(current.appId)

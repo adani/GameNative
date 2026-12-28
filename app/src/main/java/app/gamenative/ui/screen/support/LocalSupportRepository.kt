@@ -269,11 +269,30 @@ object LocalSupportRepository {
         return store().toSupportConversation(record, AiServerConfig.isConfigured())
     }
 
+    suspend fun bindConversationAppId(
+        conversationId: String,
+        appId: String,
+        gameName: String,
+    ): SupportApi.Conversation? {
+        val cleanAppId = appId.trim()
+        if (cleanAppId.isEmpty()) return null
+        val cleanName = gameName.trim()
+        val updated = store().updateRecord(conversationId) { record ->
+            val replaceGame = (record.game.isBlank() || record.game == "AI Help") && cleanName.isNotEmpty()
+            record.copy(
+                appId = cleanAppId,
+                game = if (replaceGame) cleanName else record.game,
+            )
+        } ?: return null
+        return store().toSupportConversation(updated, AiServerConfig.isConfigured())
+    }
+
     suspend fun submitReport(
         report: JSONObject,
         attachments: AiAgentModels.DiagnosticAttachments,
         existingConversationId: String? = null,
         textOverride: String? = null,
+        userAttachments: List<SupportApi.Attachment> = emptyList(),
         onProgress: ((Float) -> Unit)? = null,
     ): ApiResult<SupportApi.Posted> {
         if (!AiServerConfig.isConfigured()) {
@@ -282,17 +301,20 @@ object LocalSupportRepository {
         val appId = report.optString("appId").ifBlank { null }
         val gameName = report.optString("gameName").ifBlank { appId ?: "Game" }
         val issueText = (textOverride ?: report.optString("issueText")).trim().take(SupportApi.TEXT_MAX)
-        val turnType = if (existingConversationId != null) AiAgentModels.TURN_LOGS else AiAgentModels.TURN_REPORT
-
-        val reportCopy = JSONObject(report.toString()).apply {
-            val attached = attachments.partNames()
-            if (attached.isNotEmpty()) put("attached", JSONArray(attached))
-        }
-
         val baseRecord = if (existingConversationId != null) {
             store().getRecord(existingConversationId) ?: store().createRecord(gameName, appId)
         } else {
             store().createRecord(gameName, appId)
+        }
+        val turnType = if (existingConversationId != null && baseRecord.messages.isNotEmpty()) {
+            AiAgentModels.TURN_LOGS
+        } else {
+            AiAgentModels.TURN_REPORT
+        }
+
+        val reportCopy = JSONObject(report.toString()).apply {
+            val attached = attachments.partNames()
+            if (attached.isNotEmpty()) put("attached", JSONArray(attached))
         }
 
         val (withUser, userMsg) = appendMessage(
@@ -307,6 +329,7 @@ object LocalSupportRepository {
             kind = SupportApi.KIND_USER,
             text = issueText.ifBlank { "Debug report attached." },
             isReport = true,
+            attachments = userAttachments,
         )
         store().saveRecord(withUser)
 

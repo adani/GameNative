@@ -195,4 +195,73 @@ class LocalSupportStoreAndRepositoryTest {
         assertEquals("steam", outcomeReq.game.store)
         assertNotNull(outcomeReq.device)
     }
+
+    @Test
+    fun persistsLocalAttachmentMetadataSupportsNoLogSubmitAndBindsAppId() = runBlocking {
+        val capturedTurnTypes = mutableListOf<String>()
+        val recordingTransport = object : AiAgentTransport by mockTransport {
+            override suspend fun handoff(
+                payload: AiAgentModels.HandoffRequest,
+                attachments: AiAgentModels.DiagnosticAttachments,
+                onProgress: ((Float) -> Unit)?,
+            ): ApiResult<AiAgentModels.HandoffResponse> {
+                capturedTurnTypes += payload.turnType
+                return mockTransport.handoff(payload, attachments, onProgress)
+            }
+        }
+        LocalSupportRepository.installForTest(store, recordingTransport)
+
+        val localFile = File(tempDir, "wine_debug.log").apply { writeText("sample wine log") }
+        val attachment = SupportApi.Attachment(
+            filename = "wine_debug.log",
+            size = localFile.length(),
+            url = null,
+            localPath = localFile.absolutePath,
+            timestampMs = 1_700_000_000_000L,
+        )
+        val created = LocalSupportRepository.createConversation("AI Help", null)
+        assertNull(created.appId)
+
+        val bound = LocalSupportRepository.bindConversationAppId(created.id, "STEAM_77", "Half-Life 2")
+        assertNotNull(bound)
+        assertEquals("STEAM_77", bound!!.appId)
+        assertEquals("Half-Life 2", bound.game)
+
+        val report = JSONObject()
+            .put("gameName", "Half-Life 2")
+            .put("appId", "STEAM_77")
+            .put("issueText", "Low framerate")
+
+        val submit = LocalSupportRepository.submitReport(
+            report = report,
+            attachments = AiAgentModels.DiagnosticAttachments.EMPTY,
+            existingConversationId = created.id,
+            textOverride = "Low framerate",
+            userAttachments = listOf(attachment),
+        )
+        assertTrue(submit is ApiResult.Success)
+        assertEquals(listOf(AiAgentModels.TURN_REPORT), capturedTurnTypes)
+
+        val followUp = LocalSupportRepository.submitReport(
+            report = report,
+            attachments = AiAgentModels.DiagnosticAttachments.of(
+                AiAgentModels.DiagnosticAttachmentKind.LOG to localFile,
+            ),
+            existingConversationId = created.id,
+            textOverride = "Follow-up logs",
+            userAttachments = listOf(attachment),
+        )
+        assertTrue(followUp is ApiResult.Success)
+        assertEquals(listOf(AiAgentModels.TURN_REPORT, AiAgentModels.TURN_LOGS), capturedTurnTypes)
+
+        val reloaded = LocalSupportStore(tempDir)
+        val reloadedMsg = reloaded.getRecord(created.id)!!.messages.first()
+        assertEquals(1, reloadedMsg.attachments.size)
+        val persisted = reloadedMsg.attachments.single()
+        assertEquals("wine_debug.log", persisted.filename)
+        assertEquals(localFile.length(), persisted.size)
+        assertNull(persisted.url)
+        assertEquals(localFile.absolutePath, persisted.localPath)
+        assertEquals(1_700_000_000_000L, persisted.timestampMs)
+    }
 }

@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.gamenative.data.EulaInfo
 import app.gamenative.data.GameSource
@@ -99,6 +100,7 @@ object PrefManager {
         aiServerBaseUrlState.value = aiServerBaseUrl
         aiUseBuiltInMockState.value = aiUseBuiltInMock
         aiServerApiKeyPresent.value = runCatching { aiServerApiKey.isNotEmpty() }.getOrDefault(false)
+        debugSessionAppIdsState.value = debugSessionAppIds
     }
 
     fun clearPreferences() {
@@ -1402,6 +1404,26 @@ object PrefManager {
             setPref(AI_USE_BUILTIN_MOCK, value)
             aiUseBuiltInMockState.value = value
         }
+
+    private val DEBUG_SESSION_APP_IDS = stringSetPreferencesKey("debug_session_app_ids")
+    val debugSessionAppIdsState = mutableStateOf<Set<String>>(emptySet())
+    var debugSessionAppIds: Set<String>
+        get() = getPref(DEBUG_SESSION_APP_IDS, emptySet())
+        set(value) {
+            val copy = value.toSet()
+            setPref(DEBUG_SESSION_APP_IDS, copy)
+            debugSessionAppIdsState.value = copy
+        }
+
+    fun isDebugSessionEnabled(appId: String): Boolean = appId in debugSessionAppIdsState.value
+
+    fun setDebugSessionEnabled(appId: String, enabled: Boolean) {
+        val current = debugSessionAppIdsState.value
+        val updated = if (enabled) current + appId else current - appId
+        if (updated != current) {
+            debugSessionAppIds = updated
+        }
+    }
 
     private val GAMENATIVE_ACCESS_TOKEN_ENC = byteArrayPreferencesKey("gamenative_access_token_enc")
     val gameNativeAccessToken: String

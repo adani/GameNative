@@ -3860,4 +3860,27 @@
     <string name="debug_report_part_cpu_profile">CPU profile</string>
     <string name="debug_report_part_logcat">Logcat</string>
     <string name="debug_report_part_exit_trace">Exit trace</string>
+    <string name="library_debug_session_label">Debug session</string>
+    <string name="library_debug_session_short">Debug</string>
+    <string name="support_start_chat">Start chat</string>
+    <string name="support_select_game_label">Installed game</string>
+    <string name="support_loading_games">Loading installed games…</string>
+    <string name="support_no_installed_games">No installed games found. Enter a topic to start a general chat.</string>
+    <string name="support_pick_game_for_logs">Select a game to attach logs</string>
+    <string name="support_issue_label">Describe the issue</string>
+    <string name="support_issue_hint">What went wrong, e.g. crash on launch, black screen, low FPS…</string>
+    <string name="support_context_title">Attached context</string>
+    <string name="support_context_device">Device: %1$s</string>
+    <string name="support_context_container">Container: %1$s</string>
+    <string name="support_context_checking_log">Checking latest run log…</string>
+    <string name="support_context_no_log">No run log captured yet. Enable Debug session beside Play or run a debug session later.</string>
+    <string name="support_context_no_log_short">No run log captured yet. Enable Debug session beside Play or tap New debug run.</string>
+    <string name="support_latest_log_title">Latest log · %1$s</string>
+    <string name="support_latest_log_meta">%1$s · %2$s</string>
+    <string name="support_view_log">View log</string>
+    <string name="support_log_loading">Loading log…</string>
+    <string name="support_log_save_failed">Failed to save log file.</string>
+    <string name="support_log_source_debug_session">Debug session</string>
+    <string name="support_log_source_wine_debug">Wine/Box86 log</string>
+    <string name="support_log_source_diagnostics">Diagnostics log</string>
 </resources>

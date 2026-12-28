@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SupportAgent
@@ -185,7 +188,87 @@ internal fun ColumnScope.SupportChat(
     var fixRequestBusy by remember(conversationId) { mutableStateOf(false) }
     var fixRequestError by remember(conversationId) { mutableStateOf<String?>(null) }
     var confirmDelete by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var showGamePickerForLogs by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var viewingLog by remember { mutableStateOf<Pair<String, File>?>(null) }
     val notifyOffer = rememberNotifyOffer(conversation)
+
+    val appId = conversation?.appId
+    LaunchedEffect(appId, showGamePickerForLogs) {
+        if (appId == null || showGamePickerForLogs) {
+            viewModel.loadInstalledGames()
+        }
+    }
+
+    viewingLog?.let { (title, file) ->
+        SupportLogViewerDialog(
+            file = file,
+            title = title,
+            onDismiss = { viewingLog = null },
+        )
+    }
+
+    if (showGamePickerForLogs) {
+        AlertDialog(
+            onDismissRequest = { showGamePickerForLogs = false },
+            title = { Text(stringResource(R.string.support_pick_game_for_logs)) },
+            text = {
+                val games = viewModel.installedGames
+                when {
+                    viewModel.installedGamesLoading && games.isEmpty() -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = PluviaTheme.progressColor)
+                        Text(stringResource(R.string.support_loading_games), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    games.isEmpty() -> Text(
+                        text = stringResource(R.string.support_no_installed_games),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = PluviaTheme.colors.textMuted,
+                    )
+                    else -> Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        games.forEach { game ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = PluviaTheme.colors.surfaceElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showGamePickerForLogs = false
+                                        viewModel.sendLogs(context, overrideGame = game)
+                                    },
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Text(
+                                        text = game.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = gameSourceLabel(game.source),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PluviaTheme.colors.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showGamePickerForLogs = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 
     LaunchedEffect(conversationId, lifecycleOwner) {
         if (conversationId.isEmpty()) return@LaunchedEffect
@@ -348,7 +431,6 @@ internal fun ColumnScope.SupportChat(
         }
     }
 
-    val appId = conversation?.appId
     val composerAllowed = conversation?.composer?.allowed ?: false
     Row(
         modifier = Modifier
@@ -360,8 +442,14 @@ internal fun ColumnScope.SupportChat(
         ActionButton(
             text = stringResource(R.string.support_send_logs),
             icon = Icons.Filled.Upload,
-            enabled = appId != null && composerAllowed && uploadProgress == null && !chat.sending && !runBusy,
-            onClick = { viewModel.sendLogs(context) },
+            enabled = (appId != null || viewModel.installedGames.isNotEmpty()) && composerAllowed && uploadProgress == null && !chat.sending && !runBusy,
+            onClick = {
+                if (appId != null) {
+                    viewModel.sendLogs(context)
+                } else {
+                    showGamePickerForLogs = true
+                }
+            },
         )
         ActionButton(
             text = stringResource(R.string.support_new_debug_run),
@@ -383,6 +471,59 @@ internal fun ColumnScope.SupportChat(
                     fixRequestError = null
                     fixRequestOpen = true
                 },
+            )
+        }
+    }
+
+    if (appId != null) {
+        val latestLog = viewModel.activeChatLatestLog
+        when {
+            latestLog != null -> {
+                val sourceLabel = runLogSourceLabel(context, latestLog.source)
+                val timestamp = formatLogTimestamp(context, latestLog.timestampMs)
+                val sizeLabel = formatLogSize(context, latestLog.sizeBytes)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = PluviaTheme.colors.surfaceElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Description,
+                            contentDescription = null,
+                            tint = PluviaTheme.colors.accentCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.support_latest_log_title, "$sourceLabel · ${latestLog.displayName}"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = stringResource(R.string.support_latest_log_meta, timestamp, sizeLabel),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PluviaTheme.colors.textMuted,
+                            )
+                        }
+                        TextButton(onClick = { viewingLog = latestLog.displayName to latestLog.primaryLogFile }) {
+                            Text(stringResource(R.string.support_view_log))
+                        }
+                    }
+                }
+            }
+            !viewModel.activeChatLogLoading -> Text(
+                text = stringResource(R.string.support_context_no_log_short),
+                style = MaterialTheme.typography.labelSmall,
+                color = PluviaTheme.colors.textMuted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
     }
@@ -452,7 +593,12 @@ internal fun ColumnScope.SupportChat(
                                     message = item.message,
                                     downloadingUrl = viewModel.downloadingUrl,
                                     onAttachment = { attachment ->
-                                        viewModel.downloadAttachment(context, attachment) { file -> shareFile(context, file) }
+                                        val localPath = attachment.localPath
+                                        if (localPath != null) {
+                                            viewingLog = attachment.filename to File(localPath)
+                                        } else {
+                                            viewModel.downloadAttachment(context, attachment) { file -> shareFile(context, file) }
+                                        }
                                     },
                                 )
                                 item.message.suggestion?.let { suggestion ->
@@ -736,14 +882,17 @@ private fun MessageItem(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         message.attachments.forEach { attachment ->
-                            val chipLabel = attachment.size?.let {
-                                "${attachment.filename} · ${Formatter.formatShortFileSize(context, it)}"
-                            } ?: attachment.filename
+                            val isLocal = attachment.localPath != null
+                            val chipLabel = listOfNotNull(
+                                attachment.filename,
+                                attachment.timestampMs?.takeIf { it > 0L }?.let { formatLogTimestamp(context, it) },
+                                attachment.size?.let { Formatter.formatShortFileSize(context, it) },
+                            ).joinToString(" · ")
                             ChipButton(
                                 text = chipLabel,
-                                icon = Icons.Filled.AttachFile,
-                                busy = attachment.url != null && attachment.url == downloadingUrl,
-                                enabled = attachment.url != null && downloadingUrl == null,
+                                icon = if (isLocal) Icons.Filled.Description else Icons.Filled.AttachFile,
+                                busy = !isLocal && attachment.url != null && attachment.url == downloadingUrl,
+                                enabled = isLocal || (attachment.url != null && downloadingUrl == null),
                                 onClick = { onAttachment(attachment) },
                             )
                         }

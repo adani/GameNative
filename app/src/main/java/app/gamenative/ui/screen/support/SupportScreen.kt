@@ -33,6 +33,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -43,10 +45,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,6 +95,7 @@ import app.gamenative.ui.component.focusRing
 import app.gamenative.ui.component.requestFocusAfterLayout
 import app.gamenative.ui.screen.settings.AiServerConfigDialog
 import app.gamenative.ui.theme.PluviaTheme
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.delay
@@ -97,9 +107,12 @@ fun SupportScreen(
     viewModel: SupportViewModel = hiltViewModel(),
 ) {
     val pending by SupportSession.pendingConversationId
+    val pendingNewChatAppId by SupportSession.pendingNewChatAppId
     val configuredUrl by PrefManager.aiServerBaseUrlState
     val useMock by PrefManager.aiUseBuiltInMockState
     var showServerConfig by rememberSaveable { mutableStateOf(false) }
+    var showNewChat by rememberSaveable { mutableStateOf(false) }
+    var newChatPreselectedAppId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isConfigured = remember(configuredUrl, useMock) { AiServerConfig.isConfigured() }
     val serverLabel = remember(configuredUrl, useMock) { AiServerConfig.displayLabel() }
@@ -108,6 +121,27 @@ fun SupportScreen(
         pending?.let {
             viewModel.open(it)
             SupportSession.pendingConversationId.value = null
+        }
+    }
+
+    val openId = viewModel.openConversationId
+    var lastOpenedId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(openId) { if (openId != null) lastOpenedId = openId }
+    val closeChat = {
+        openId?.let { SupportRunFollowUp.dismiss(it) }
+        viewModel.close()
+    }
+
+    LaunchedEffect(pendingNewChatAppId) {
+        pendingNewChatAppId?.let { appId ->
+            if (viewModel.openConversationId != null) {
+                viewModel.openConversationId?.let { SupportRunFollowUp.dismiss(it) }
+                viewModel.close()
+            }
+            newChatPreselectedAppId = appId
+            showNewChat = true
+            viewModel.loadInstalledGames(preferredAppId = appId)
+            SupportSession.pendingNewChatAppId.value = null
         }
     }
 
@@ -120,13 +154,37 @@ fun SupportScreen(
         },
     )
 
-    val openId = viewModel.openConversationId
-    var lastOpenedId by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(openId) { if (openId != null) lastOpenedId = openId }
-    val closeChat = {
-        openId?.let { SupportRunFollowUp.dismiss(it) }
-        viewModel.close()
+    if (showNewChat) {
+        val context = LocalContext.current
+        NewSupportChatDialog(
+            viewModel = viewModel,
+            preselectedAppId = newChatPreselectedAppId,
+            onStartDebugRun = { appId ->
+                showNewChat = false
+                onStartDebugRun(appId)
+            },
+            onStartGameChat = { game, issueText ->
+                viewModel.startGameChat(
+                    context = context,
+                    game = game,
+                    issueText = issueText,
+                    onNotConfigured = {
+                        showNewChat = false
+                        showServerConfig = true
+                    },
+                )
+                if (AiServerConfig.isConfigured()) {
+                    showNewChat = false
+                }
+            },
+            onStartFallbackChat = { title ->
+                showNewChat = false
+                viewModel.createNewChat(title)
+            },
+            onDismiss = { showNewChat = false },
+        )
     }
+
     BackHandler(enabled = openId != null) { closeChat() }
     val defaultFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
@@ -178,6 +236,11 @@ fun SupportScreen(
                         serverLabel = serverLabel,
                         onBack = onBack,
                         onOpenServerConfig = { showServerConfig = true },
+                        onOpenNewChat = {
+                            newChatPreselectedAppId = null
+                            showNewChat = true
+                            viewModel.loadInstalledGames()
+                        },
                         returnToId = lastOpenedId,
                         firstFocus = defaultFocus,
                         backFocus = backFocus,
@@ -418,6 +481,7 @@ private fun SupportList(
     serverLabel: String?,
     onBack: () -> Unit,
     onOpenServerConfig: () -> Unit,
+    onOpenNewChat: () -> Unit,
     returnToId: String?,
     firstFocus: FocusRequester,
     backFocus: FocusRequester,
@@ -425,8 +489,6 @@ private fun SupportList(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state = viewModel.list
     var focused by remember { mutableStateOf(false) }
-    var showNewChat by rememberSaveable { mutableStateOf(false) }
-    var newChatTitle by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) { viewModel.refreshList() }
 
@@ -441,39 +503,6 @@ private fun SupportList(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    if (showNewChat) {
-        AlertDialog(
-            onDismissRequest = { showNewChat = false },
-            title = { Text(stringResource(R.string.support_new_chat_title)) },
-            text = {
-                NoExtractOutlinedTextField(
-                    value = newChatTitle,
-                    onValueChange = { newChatTitle = it },
-                    placeholder = { Text(stringResource(R.string.support_new_chat_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val title = newChatTitle
-                        newChatTitle = ""
-                        showNewChat = false
-                        viewModel.createNewChat(title)
-                    },
-                ) {
-                    Text(stringResource(R.string.support_new_chat))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewChat = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
     }
 
     val hasItems = state.conversations.isNotEmpty()
@@ -497,7 +526,7 @@ private fun SupportList(
     ) {
         val newInteraction = remember { MutableInteractionSource() }
         IconButton(
-            onClick = { showNewChat = true },
+            onClick = onOpenNewChat,
             interactionSource = newInteraction,
             modifier = Modifier.focusRing(newInteraction, CircleShape, width = 2.dp),
         ) {
@@ -543,7 +572,7 @@ private fun SupportList(
         ) {
             FocusableButton(
                 text = stringResource(R.string.support_new_chat),
-                onClick = { showNewChat = true },
+                onClick = onOpenNewChat,
                 modifier = Modifier.focusRequester(firstFocus),
             )
         }
@@ -571,6 +600,302 @@ private fun SupportList(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewSupportChatDialog(
+    viewModel: SupportViewModel,
+    preselectedAppId: String?,
+    onStartDebugRun: (String) -> Unit,
+    onStartGameChat: (SupportViewModel.InstalledGameOption, String) -> Unit,
+    onStartFallbackChat: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val games = viewModel.installedGames
+    val gamesLoading = viewModel.installedGamesLoading
+    var expanded by remember { mutableStateOf(false) }
+    var selectedAppId by rememberSaveable(preselectedAppId) { mutableStateOf(preselectedAppId) }
+    var issueText by rememberSaveable(preselectedAppId) { mutableStateOf("") }
+    var fallbackTopic by rememberSaveable { mutableStateOf("") }
+    var viewingLog by remember { mutableStateOf<Pair<String, File>?>(null) }
+
+    val selectedGame = remember(games, selectedAppId, preselectedAppId) {
+        games.firstOrNull { it.appId == selectedAppId }
+            ?: preselectedAppId?.let { pre -> games.firstOrNull { it.appId == pre } }
+            ?: games.firstOrNull()
+    }
+
+    LaunchedEffect(selectedGame?.appId) {
+        selectedGame?.let {
+            selectedAppId = it.appId
+            viewModel.loadGameContextPreview(it.appId, it.name)
+        }
+    }
+
+    viewingLog?.let { (title, file) ->
+        SupportLogViewerDialog(
+            file = file,
+            title = title,
+            onDismiss = { viewingLog = null },
+        )
+    }
+
+    val contextPreview = viewModel.newChatContext?.takeIf { it.appId == selectedGame?.appId }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.support_new_chat_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when {
+                    gamesLoading && games.isEmpty() -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = PluviaTheme.progressColor,
+                        )
+                        Text(
+                            text = stringResource(R.string.support_loading_games),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = PluviaTheme.colors.textMuted,
+                        )
+                    }
+                    games.isEmpty() -> {
+                        Text(
+                            text = stringResource(R.string.support_no_installed_games),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PluviaTheme.colors.textMuted,
+                        )
+                        NoExtractOutlinedTextField(
+                            value = fallbackTopic,
+                            onValueChange = { fallbackTopic = it },
+                            placeholder = { Text(stringResource(R.string.support_new_chat_hint)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    else -> {
+                        ExposedDropdownMenuBox(
+                            expanded = expanded,
+                            onExpandedChange = { expanded = !expanded },
+                        ) {
+                            OutlinedTextField(
+                                value = selectedGame?.let { "${it.name} (${gameSourceLabel(it.source)})" }.orEmpty(),
+                                onValueChange = {},
+                                readOnly = true,
+                                singleLine = true,
+                                label = { Text(stringResource(R.string.support_select_game_label)) },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                                modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth(),
+                            )
+                            ExposedDropdownMenu(
+                                expanded = expanded,
+                                onDismissRequest = { expanded = false },
+                            ) {
+                                games.forEach { game ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = game.name,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = gameSourceLabel(game.source),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = PluviaTheme.colors.textMuted,
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            selectedAppId = game.appId
+                                            expanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedGame != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = PluviaTheme.colors.surfaceElevated,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.support_context_title),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (contextPreview == null || contextPreview.loading) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = PluviaTheme.progressColor,
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.support_context_checking_log),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PluviaTheme.colors.textMuted,
+                                            )
+                                        }
+                                    } else {
+                                        if (contextPreview.deviceSummary.isNotBlank()) {
+                                            Text(
+                                                text = stringResource(R.string.support_context_device, contextPreview.deviceSummary),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PluviaTheme.colors.textMuted,
+                                            )
+                                        }
+                                        contextPreview.containerSummary?.let { summary ->
+                                            Text(
+                                                text = stringResource(R.string.support_context_container, summary),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PluviaTheme.colors.textMuted,
+                                            )
+                                        }
+                                        val latestLog = contextPreview.latestLog
+                                        if (latestLog != null) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            val sourceLabel = runLogSourceLabel(context, latestLog.source)
+                                            val timestamp = formatLogTimestamp(context, latestLog.timestampMs)
+                                            val sizeLabel = formatLogSize(context, latestLog.sizeBytes)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Description,
+                                                    contentDescription = null,
+                                                    tint = PluviaTheme.colors.accentCyan,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Text(
+                                                    text = stringResource(
+                                                        R.string.support_latest_log_title,
+                                                        "$sourceLabel · ${latestLog.displayName}",
+                                                    ),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Text(
+                                                text = stringResource(R.string.support_latest_log_meta, timestamp, sizeLabel),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PluviaTheme.colors.textMuted,
+                                            )
+                                            if (latestLog.attachedParts.isNotEmpty()) {
+                                                val partLabels = latestLog.attachedParts
+                                                    .mapNotNull { part ->
+                                                        app.gamenative.ui.component.dialog.diagnosticPartLabelRes(part)
+                                                            ?.let { stringResource(it) }
+                                                            ?: part.takeIf { it.isNotBlank() }
+                                                    }
+                                                    .distinct()
+                                                if (partLabels.isNotEmpty()) {
+                                                    Text(
+                                                        text = stringResource(
+                                                            R.string.debug_report_attached_summary,
+                                                            partLabels.joinToString(", "),
+                                                        ),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = PluviaTheme.colors.textMuted,
+                                                    )
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = { viewingLog = latestLog.displayName to latestLog.primaryLogFile },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Description,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(modifier = Modifier.size(6.dp))
+                                                Text(stringResource(R.string.support_view_log))
+                                            }
+                                        } else {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = stringResource(R.string.support_context_no_log),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PluviaTheme.colors.textMuted,
+                                            )
+                                            TextButton(
+                                                onClick = { onStartDebugRun(selectedGame.appId) },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.BugReport,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(modifier = Modifier.size(6.dp))
+                                                Text(stringResource(R.string.support_new_debug_run))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        NoExtractOutlinedTextField(
+                            value = issueText,
+                            onValueChange = { issueText = it.take(SupportApi.TEXT_MAX) },
+                            label = { Text(stringResource(R.string.support_issue_label)) },
+                            placeholder = { Text(stringResource(R.string.support_issue_hint)) },
+                            minLines = 3,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val game = selectedGame
+                    if (game != null) {
+                        onStartGameChat(game, issueText)
+                    } else if (games.isEmpty()) {
+                        onStartFallbackChat(fallbackTopic)
+                    }
+                },
+                enabled = !gamesLoading && (selectedGame != null || games.isEmpty()),
+            ) {
+                Text(stringResource(R.string.support_start_chat))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 @Composable

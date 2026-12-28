@@ -2082,6 +2082,13 @@ abstract class BaseAppScreen {
         val launchActivity = context as? android.app.Activity
         var showReadiness by remember { mutableStateOf(false) }
 
+        val inInspectionMode = androidx.compose.ui.platform.LocalInspectionMode.current
+        val debugSessionEnabled = if (inInspectionMode) {
+            false
+        } else {
+            libraryItem.appId in PrefManager.debugSessionAppIdsState.value
+        }
+
         // Render the common UI
         app.gamenative.ui.screen.library.AppScreenContent(
             displayInfo = displayInfo,
@@ -2128,6 +2135,14 @@ abstract class BaseAppScreen {
                 onVrChange = { enabled ->
                     isVrModeEnabledState = enabled
                     vrModeSaveRequests.trySend(enabled)
+                },
+            ),
+            debugSession = app.gamenative.ui.screen.library.DebugSessionUiState(
+                isEnabled = debugSessionEnabled,
+                onChange = { enabled ->
+                    if (!inInspectionMode) {
+                        PrefManager.setDebugSessionEnabled(libraryItem.appId, enabled)
+                    }
                 },
             ),
             onDownloadInstallClick = {

@@ -6,6 +6,7 @@ import app.gamenative.utils.DebugRunParamsHolder
 object SupportSession {
 
     val pendingConversationId = mutableStateOf<String?>(null)
+    val pendingNewChatAppId = mutableStateOf<String?>(null)
 
     @Volatile
     private var runTarget: Pair<String, String>? = null

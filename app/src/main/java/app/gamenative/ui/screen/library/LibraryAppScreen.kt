@@ -83,7 +83,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -92,6 +94,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -108,6 +111,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -266,6 +271,7 @@ private fun PrimaryActionButton(
     isInstalled: Boolean = false,
     isDownloading: Boolean = false,
     downloadProgress: Float = 0f,
+    compact: Boolean = false,
     focusRequester: FocusRequester = remember { FocusRequester() },
     onProgressBarPositioned: ((Rect) -> Unit)? = null,
 ) {
@@ -300,7 +306,7 @@ private fun PrimaryActionButton(
 
     Box(
         modifier = modifier
-            .heightIn(min = 52.dp)
+            .heightIn(min = if (compact) 48.dp else 52.dp)
             .scale(scale)
             .clip(PluviaTheme.shape(8.dp))
             .then(
@@ -319,7 +325,7 @@ private fun PrimaryActionButton(
                 enabled = enabled,
                 onClick = onClick,
             )
-            .padding(horizontal = 24.dp, vertical = 14.dp),
+            .padding(horizontal = if (compact) 14.dp else 24.dp, vertical = if (compact) 12.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (isDownloading) {
@@ -367,18 +373,20 @@ private fun PrimaryActionButton(
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
             ) {
                 Icon(
                     imageVector = if (isInstalled) Icons.Default.PlayArrow else Icons.Default.CloudDownload,
                     contentDescription = null,
                     tint = labelColor,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                 )
                 Text(
                     text = text,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = labelColor,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -436,6 +444,85 @@ private fun ActionIconButton(
             contentDescription = contentDescription,
             tint = themedButtonContent(isFocused, PluviaTheme.onButtonColor(Color.White)),
             modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+@Composable
+private fun DebugSessionToggle(
+    checked: Boolean,
+    label: String,
+    accessibilityLabel: String,
+    compact: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused = themedFocused(interactionSource.collectIsFocusedAsState().value)
+    val shape = PluviaTheme.shape(8.dp)
+    val backgroundColor = when {
+        checked && isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+        checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+        isFocused -> Color.White.copy(alpha = 0.22f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    val borderColor = if (checked) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+    } else {
+        Color.White.copy(alpha = 0.28f)
+    }
+
+    Row(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(backgroundColor)
+            .border(width = 1.dp, color = borderColor, shape = shape)
+            .focusRing(interactionSource, shape, width = 2.dp)
+            .semantics { contentDescription = accessibilityLabel }
+            .toggleable(
+                value = checked,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (checked) MaterialTheme.colorScheme.primary else Color.Transparent)
+                .border(
+                    width = 1.5.dp,
+                    color = if (checked) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(4.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = if (compact) {
+                MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+            } else {
+                MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+            },
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -966,6 +1053,11 @@ fun AppScreen(
 }
 
 
+internal data class DebugSessionUiState(
+    val isEnabled: Boolean = false,
+    val onChange: (Boolean) -> Unit = {},
+)
+
 internal data class ImmersiveModeUiState(
     val isSupported: Boolean = false,
     val isEnabled: Boolean = false,
@@ -998,6 +1090,7 @@ internal fun AppScreenContent(
     optionsMenu: List<AppMenuOption>,
     dialogOpen: Boolean = false,
     immersiveMode: ImmersiveModeUiState = ImmersiveModeUiState(),
+    debugSession: DebugSessionUiState = DebugSessionUiState(),
     communityCompatibility: CommunityCompatibilityUiState = CommunityCompatibilityUiState(),
 ) {
     // Unpacked so the body below is unchanged; bundling the params avoids a Compose VerifyError.
@@ -1489,19 +1582,24 @@ internal fun AppScreenContent(
 
                     // Integrated action bar - overlaid on hero
                     val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+                    val showDebugSessionToggle = isInstalled && !isDownloading && !hasPartialDownload
+                    val compactActionBar = isPortrait && showDebugSessionToggle
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(PluviaTheme.shape(12.dp))
                             .background(Color.Black.copy(alpha = 0.5f))
-                            .padding(12.dp),
+                            .padding(
+                                horizontal = if (compactActionBar) 10.dp else 12.dp,
+                                vertical = if (compactActionBar) 10.dp else 12.dp,
+                            ),
                     ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusGroup(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactActionBar) 6.dp else 12.dp),
                     ) {
                         // Primary action button (left-aligned)
                         if (isDownloading || hasPartialDownload) {
@@ -1531,7 +1629,20 @@ internal fun AppScreenContent(
                                 onClick = onDownloadInstallClick,
                                 enabled = buttonEnabled,
                                 isInstalled = isInstalled,
+                                compact = compactActionBar,
                                 focusRequester = playButtonFocusRequester,
+                            )
+                        }
+
+                        if (showDebugSessionToggle) {
+                            DebugSessionToggle(
+                                checked = debugSession.isEnabled,
+                                label = stringResource(
+                                    if (isPortrait) R.string.library_debug_session_short else R.string.library_debug_session_label,
+                                ),
+                                accessibilityLabel = stringResource(R.string.library_debug_session_label),
+                                compact = isPortrait,
+                                onCheckedChange = debugSession.onChange,
                             )
                         }
 

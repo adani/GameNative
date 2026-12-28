@@ -31,6 +31,7 @@ import app.gamenative.service.gog.GOGService
 import app.gamenative.utils.BootAdView
 import app.gamenative.utils.ConversionTracker
 import app.gamenative.utils.CustomGameScanner
+import app.gamenative.ui.data.DebugRunMode
 import app.gamenative.ui.data.MainState
 import app.gamenative.ui.enums.ConnectionState
 import app.gamenative.ui.screen.PluviaScreen
@@ -642,8 +643,12 @@ class MainViewModel @Inject constructor(
         _state.update { it.copy(diagnostics = value) }
     }
 
+    fun setDebugRunMode(mode: DebugRunMode) {
+        _state.update { it.copy(debugRunMode = mode) }
+    }
+
     fun setDebugRun(value: Boolean) {
-        _state.update { it.copy(debugRun = value) }
+        setDebugRunMode(if (value) DebugRunMode.AI_REPORT else DebugRunMode.NONE)
     }
 
     fun launchApp(context: Context, appId: String) {
@@ -658,10 +663,10 @@ class MainViewModel @Inject constructor(
         PendingSaveUploads.remove(context, appId)
         // Show booting splash before launching the app
         viewModelScope.launch {
-            _state.value.takeIf { !it.debugRun && !it.bootToContainer && !it.testGraphics && !it.diagnostics }?.let {
+            _state.value.takeIf { it.debugRunMode == DebugRunMode.NONE && !it.bootToContainer && !it.testGraphics && !it.diagnostics }?.let {
                 withContext(Dispatchers.IO) { SupportAppliedRun.pending(context, appId) }?.let { pending ->
                     DebugRunParamsHolder.set(appId, pending.run)
-                    setDebugRun(true)
+                    setDebugRunMode(DebugRunMode.AI_REPORT)
                 }
             }
             viewModelScope.launch(Dispatchers.IO) {
@@ -801,13 +806,17 @@ class MainViewModel @Inject constructor(
                 SteamService.notifyRunningProcesses()
 
                 val steamHostFailure = app.gamenative.ui.screen.xserver.SteamHostStatusWatch.takeFailure()
-                val debugRun = _state.value.debugRun
-                if (debugRun) {
-                    setDebugRun(false)
-                    pendingDebugReports[appId] = viewModelScope.async {
+                val debugRunMode = _state.value.debugRunMode
+                if (debugRunMode != DebugRunMode.NONE) {
+                    setDebugRunMode(DebugRunMode.NONE)
+                    val deferred = viewModelScope.async {
                         DebugReportUtils.createPendingReport(context, appId)
                     }
-                    _uiEvent.send(MainUiEvent.ShowDebugReportDialog(appId))
+                    pendingDebugReports[appId] = deferred
+                    DebugReportUtils.registerPendingReport(appId, deferred)
+                    if (debugRunMode == DebugRunMode.AI_REPORT) {
+                        _uiEvent.send(MainUiEvent.ShowDebugReportDialog(appId))
+                    }
                 }
 
                 runCatching {
@@ -832,7 +841,7 @@ class MainViewModel @Inject constructor(
                 val sessionLongEnough = sessionLengthMs >= MIN_WARM_PITCH_SESSION_MS
                 gameSessionStartTime = 0L
 
-                if (debugRun) {
+                if (debugRunMode != DebugRunMode.NONE) {
                     return@launch
                 }
 

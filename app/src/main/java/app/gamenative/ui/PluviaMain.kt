@@ -125,6 +125,7 @@ import app.gamenative.launch.LaunchReadiness
 import app.gamenative.launch.SteamAgreementGate
 import app.gamenative.ui.enums.DialogType
 import app.gamenative.ui.enums.Orientation
+import app.gamenative.ui.data.DebugRunMode
 import app.gamenative.ui.model.FirstGameFollowUp
 import app.gamenative.ui.model.MainViewModel
 import app.gamenative.ui.screen.HomeScreen
@@ -1859,7 +1860,6 @@ fun PluviaMain(
                             withContext(Dispatchers.IO) {
                                 val dir = File(current.reportDir)
                                 val header = DebugReportUtils.readHeader(dir)
-                                DebugReportUtils.deleteReport(dir)
                                 SupportAppliedRun.recordReportedRun(context, current.appId, header)
                             }
                             debugReportState = debugReportState.copy(visible = false)
@@ -2151,7 +2151,9 @@ fun PluviaMain(
                             viewModel.setBootToContainer(asContainer)
                             viewModel.setTestGraphics(false)
                             viewModel.setDiagnostics(false)
-                            viewModel.setDebugRun(false)
+                            viewModel.setDebugRunMode(
+                                if (!asContainer && PrefManager.isDebugSessionEnabled(appId)) DebugRunMode.PLAY_CAPTURE else DebugRunMode.NONE,
+                            )
                             val offline = isLaunchOffline(isOffline)
                             viewModel.setOffline(offline)
                             preLaunchApp(
@@ -2209,9 +2211,8 @@ fun PluviaMain(
                         },
                         onAiDebugRun = { appId ->
                             SupportSession.clearRun(appId)
-                            debugPreRunAppId = appId
-                            debugPreRunOffline = isOffline
-                            debugPreRunVisible = true
+                            SupportSession.pendingNewChatAppId.value = appId
+                            navController.navigate(PluviaScreen.Support.route) { launchSingleTop = true }
                         },
                         onClickExit = {
                             if (!PrefManager.warnBeforeExit) {

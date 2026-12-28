@@ -11,13 +11,28 @@ import app.gamenative.api.AiAgentModels
 import app.gamenative.api.AiServerConfig
 import app.gamenative.api.ApiResult
 import app.gamenative.api.SupportApi
+import app.gamenative.data.GameSource
+import app.gamenative.data.gameSource
+import app.gamenative.data.libraryAppId
+import app.gamenative.db.dao.AmazonGameDao
+import app.gamenative.db.dao.EpicGameDao
+import app.gamenative.db.dao.GOGGameDao
+import app.gamenative.db.dao.LibraryPlayHistoryDao
+import app.gamenative.db.dao.SteamAppDao
+import app.gamenative.db.dao.StoreGameDao
+import app.gamenative.service.SteamService
+import app.gamenative.utils.ContainerUtils
+import app.gamenative.utils.CustomGameScanner
 import app.gamenative.utils.DebugReportUtils
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +42,12 @@ import kotlinx.coroutines.withContext
 class SupportViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     @ApplicationContext private val appContext: Context,
+    private val steamAppDao: SteamAppDao,
+    private val gogGameDao: GOGGameDao,
+    private val epicGameDao: EpicGameDao,
+    private val amazonGameDao: AmazonGameDao,
+    private val storeGameDao: StoreGameDao,
+    private val libraryPlayHistoryDao: LibraryPlayHistoryDao,
 ) : ViewModel() {
 
     enum class Problem {
@@ -43,6 +64,22 @@ class SupportViewModel @Inject constructor(
         ALREADY_ANSWERED,
         NOT_CONFIGURED,
     }
+
+    data class InstalledGameOption(
+        val appId: String,
+        val name: String,
+        val source: GameSource,
+        val lastPlayed: Long = 0L,
+    )
+
+    data class GameContextPreview(
+        val appId: String,
+        val gameName: String,
+        val deviceSummary: String,
+        val containerSummary: String?,
+        val latestLog: DebugReportUtils.LatestRunLog?,
+        val loading: Boolean = false,
+    )
 
     data class ListState(
         val loading: Boolean = false,
@@ -81,7 +118,24 @@ class SupportViewModel @Inject constructor(
     var downloadingUrl by mutableStateOf<String?>(null)
         private set
 
+    var installedGames by mutableStateOf<List<InstalledGameOption>>(emptyList())
+        private set
+
+    var installedGamesLoading by mutableStateOf(false)
+        private set
+
+    var newChatContext by mutableStateOf<GameContextPreview?>(null)
+        private set
+
+    var activeChatLatestLog by mutableStateOf<DebugReportUtils.LatestRunLog?>(null)
+        private set
+
+    var activeChatLogLoading by mutableStateOf(false)
+        private set
+
     private val fetchMutex = Mutex()
+    private var contextPreviewJob: Job? = null
+    private var activeLogJob: Job? = null
 
     init {
         LocalSupportRepository.init(appContext)
@@ -98,6 +152,7 @@ class SupportViewModel @Inject constructor(
         list = ListState(loaded = true, conversations = conversations)
         val openId = chat.conversationId
         if (openId.isNotEmpty()) {
+            val previousAppId = chat.conversation?.appId
             val page = LocalSupportRepository.getMessages(openId)
             if (page != null && chat.conversationId == openId) {
                 chat = chat.copy(
@@ -107,6 +162,9 @@ class SupportViewModel @Inject constructor(
                     loaded = true,
                 )
                 page.conversation?.let { SupportReplyWatcher.markSeen(it.id, it.lastMessageAt) }
+                if (page.conversation?.appId != previousAppId) {
+                    refreshActiveChatLatestLog()
+                }
             }
         }
     }
@@ -115,6 +173,189 @@ class SupportViewModel @Inject constructor(
         val value = text.take(SupportApi.TEXT_MAX)
         draft = value
         savedStateHandle[KEY_DRAFT] = value
+    }
+
+    fun loadInstalledGames(preferredAppId: String? = null) {
+        installedGamesLoading = true
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val playHistory = runCatching {
+                    libraryPlayHistoryDao.getAll().first().associate { it.appId to it.lastPlayed }
+                }.getOrDefault(emptyMap())
+
+                val byAppId = linkedMapOf<String, InstalledGameOption>()
+
+                fun putOption(appId: String, name: String, source: GameSource, lastPlayed: Long = 0L) {
+                    if (appId.isBlank()) return
+                    val cleanName = name.trim().ifEmpty {
+                        runCatching { ContainerUtils.resolveGameName(appId) }.getOrDefault(appId)
+                    }
+                    val mergedLastPlayed = maxOf(lastPlayed, playHistory[appId] ?: 0L)
+                    val existing = byAppId[appId]
+                    if (existing == null || (existing.lastPlayed < mergedLastPlayed)) {
+                        byAppId[appId] = InstalledGameOption(
+                            appId = appId,
+                            name = cleanName,
+                            source = source,
+                            lastPlayed = mergedLastPlayed,
+                        )
+                    }
+                }
+
+                val seenSteamIds = mutableSetOf<Int>()
+                runCatching { steamAppDao.getInstalledGames() }.getOrDefault(emptyList()).forEach { app ->
+                    seenSteamIds += app.id
+                    putOption(
+                        appId = "${GameSource.STEAM.containerPrefix}${app.id}",
+                        name = app.name,
+                        source = GameSource.STEAM,
+                    )
+                }
+                runCatching { steamAppDao.getAllOwnedAppsAsList() }.getOrDefault(emptyList()).forEach { app ->
+                    if (app.id !in seenSteamIds && runCatching { SteamService.isAppInstalled(app.id) }.getOrDefault(false)) {
+                        seenSteamIds += app.id
+                        putOption(
+                            appId = "${GameSource.STEAM.containerPrefix}${app.id}",
+                            name = app.name,
+                            source = GameSource.STEAM,
+                        )
+                    }
+                }
+
+                runCatching { gogGameDao.getInstalledGames() }.getOrDefault(emptyList()).forEach { game ->
+                    putOption(
+                        appId = "${GameSource.GOG.containerPrefix}${game.id}",
+                        name = game.title,
+                        source = GameSource.GOG,
+                        lastPlayed = game.lastPlayed,
+                    )
+                }
+
+                runCatching { epicGameDao.getInstalledGames() }.getOrDefault(emptyList()).forEach { game ->
+                    putOption(
+                        appId = "${GameSource.EPIC.containerPrefix}${game.id}",
+                        name = game.title,
+                        source = GameSource.EPIC,
+                        lastPlayed = game.lastPlayed,
+                    )
+                }
+
+                runCatching { amazonGameDao.getInstalledGames() }.getOrDefault(emptyList()).forEach { game ->
+                    putOption(
+                        appId = "${GameSource.AMAZON.containerPrefix}${game.appId}",
+                        name = game.title,
+                        source = GameSource.AMAZON,
+                        lastPlayed = game.lastPlayed,
+                    )
+                }
+
+                runCatching { storeGameDao.getAll() }.getOrDefault(emptyList())
+                    .filter { it.isInstalled }
+                    .forEach { game ->
+                        val source = runCatching { game.gameSource() }.getOrNull() ?: return@forEach
+                        putOption(
+                            appId = game.libraryAppId(),
+                            name = game.title,
+                            source = source,
+                            lastPlayed = game.lastPlayed,
+                        )
+                    }
+
+                runCatching { CustomGameScanner.scanAsLibraryItems() }.getOrDefault(emptyList()).forEach { item ->
+                    putOption(
+                        appId = item.appId,
+                        name = item.name,
+                        source = item.gameSource,
+                    )
+                }
+
+                val preferred = preferredAppId?.trim()?.takeIf { it.isNotEmpty() }
+                if (preferred != null && preferred !in byAppId) {
+                    val source = GameSource.fromContainerId(preferred) ?: GameSource.CUSTOM_GAME
+                    val resolvedName = runCatching { ContainerUtils.resolveGameName(preferred) }.getOrDefault(preferred)
+                    putOption(
+                        appId = preferred,
+                        name = resolvedName,
+                        source = source,
+                    )
+                }
+
+                byAppId.values.sortedWith(
+                    compareByDescending<InstalledGameOption> { it.lastPlayed }
+                        .thenBy { it.name.lowercase(Locale.ROOT) },
+                )
+            }
+            installedGames = loaded
+            installedGamesLoading = false
+        }
+    }
+
+    fun loadGameContextPreview(appId: String, gameName: String) {
+        contextPreviewJob?.cancel()
+        newChatContext = GameContextPreview(
+            appId = appId,
+            gameName = gameName,
+            deviceSummary = "",
+            containerSummary = null,
+            latestLog = null,
+            loading = true,
+        )
+        contextPreviewJob = viewModelScope.launch {
+            val preview = withContext(Dispatchers.IO) {
+                val device = AiContextCollector.deviceInfo(appContext)
+                val deviceSummary = listOfNotNull(
+                    device.name.takeIf { it.isNotBlank() },
+                    device.soc,
+                    device.gpu.takeIf { it.isNotBlank() && it != "Unknown GPU" },
+                    device.androidVersion.takeIf { it.isNotBlank() }?.let { "Android $it" },
+                ).distinct().joinToString(" · ").ifBlank { device.model }
+
+                val container = AiContextCollector.containerInfo(appContext, appId, null)
+                val containerSummary = container?.let { info ->
+                    listOfNotNull(
+                        info.wineVersion,
+                        info.emulator?.let { emu -> info.emulatorVersion?.let { "$emu $it" } ?: emu },
+                        info.graphicsDriver?.let { drv -> info.graphicsDriverVersion?.let { "$drv $it" } ?: drv },
+                        info.dxWrapper?.let { dx -> info.dxWrapperVersion?.let { "$dx $it" } ?: dx },
+                        info.screenSize,
+                    ).joinToString(" · ").ifBlank { null }
+                }
+
+                val latestLog = DebugReportUtils.findLatestRunLog(appContext, appId)
+                GameContextPreview(
+                    appId = appId,
+                    gameName = gameName,
+                    deviceSummary = deviceSummary,
+                    containerSummary = containerSummary,
+                    latestLog = latestLog,
+                    loading = false,
+                )
+            }
+            if (newChatContext?.appId == appId) {
+                newChatContext = preview
+            }
+        }
+    }
+
+    fun refreshActiveChatLatestLog() {
+        activeLogJob?.cancel()
+        val targetAppId = chat.conversation?.appId?.takeIf { it.isNotBlank() }
+        if (targetAppId == null) {
+            activeChatLatestLog = null
+            activeChatLogLoading = false
+            return
+        }
+        activeChatLogLoading = true
+        val targetConvId = chat.conversationId
+        activeLogJob = viewModelScope.launch {
+            val log = withContext(Dispatchers.IO) {
+                DebugReportUtils.findLatestRunLog(appContext, targetAppId)
+            }
+            if (chat.conversationId == targetConvId && chat.conversation?.appId == targetAppId) {
+                activeChatLatestLog = log
+                activeChatLogLoading = false
+            }
+        }
     }
 
     fun refreshList() {
@@ -131,17 +372,25 @@ class SupportViewModel @Inject constructor(
 
     fun open(id: String) {
         if (openConversationId == id && chat.conversationId == id && chat.loaded) return
-        if (openConversationId != id) updateDraft("")
+        if (openConversationId != id) {
+            updateDraft("")
+            activeChatLatestLog = null
+            activeChatLogLoading = false
+        }
         openConversationId = id
         savedStateHandle[KEY_OPEN] = id
         chat = ChatState(conversationId = id, conversation = list.conversations.firstOrNull { it.id == id })
+        refreshActiveChatLatestLog()
         viewModelScope.launch { loadLocalChat(id) }
     }
 
     fun close() {
+        activeLogJob?.cancel()
         openConversationId = null
         savedStateHandle.remove<String>(KEY_OPEN)
         chat = ChatState()
+        activeChatLatestLog = null
+        activeChatLogLoading = false
         updateDraft("")
         refreshList()
     }
@@ -154,13 +403,85 @@ class SupportViewModel @Inject constructor(
         }
     }
 
+    fun startGameChat(
+        context: Context,
+        game: InstalledGameOption,
+        issueText: String,
+        onNotConfigured: () -> Unit = {},
+    ) {
+        if (!AiServerConfig.isConfigured()) {
+            onNotConfigured()
+            return
+        }
+        val appCtx = context.applicationContext
+        val cleanIssue = issueText.trim()
+        viewModelScope.launch {
+            val conversation = LocalSupportRepository.createConversation(game.name, game.appId)
+            val id = conversation.id
+            open(id)
+            val latestLog = withContext(Dispatchers.IO) {
+                DebugReportUtils.findLatestRunLog(appCtx, game.appId)
+            }
+            val prepared = withContext(Dispatchers.IO) {
+                DebugReportUtils.prepareReportForSubmission(
+                    context = appCtx,
+                    appId = game.appId,
+                    latestLog = latestLog,
+                    issueText = cleanIssue,
+                )
+            }
+            if (cleanIssue.isNotBlank() || prepared.attachments.hasAny()) {
+                val userAttachments = buildUserAttachments(prepared.latestLog)
+                uploadProgress = 0f
+                chat = chat.copy(sending = true, actionProblem = null)
+                try {
+                    var lastReported = 0
+                    val result = LocalSupportRepository.submitReport(
+                        report = prepared.header,
+                        attachments = prepared.attachments,
+                        existingConversationId = id,
+                        textOverride = cleanIssue.ifEmpty { null },
+                        userAttachments = userAttachments,
+                    ) { progress ->
+                        val percent = (progress * 100).toInt()
+                        if (percent != lastReported) {
+                            lastReported = percent
+                            uploadProgress = progress
+                        }
+                    }
+                    if (chat.conversationId != id) return@launch
+                    chat = chat.copy(
+                        sending = false,
+                        actionProblem = if (result is ApiResult.Success) null else problemOf(result),
+                    )
+                    if (prepared.latestLog != null) {
+                        activeChatLatestLog = prepared.latestLog
+                        activeChatLogLoading = false
+                    }
+                    loadLocalChat(id)
+                    if (result is ApiResult.Success) {
+                        refreshActiveChatLatestLog()
+                        result.data.conversation?.let { if (it.awaitingReply) onFollowUpPosted(it) }
+                    }
+                } finally {
+                    uploadProgress = null
+                }
+            } else {
+                refreshActiveChatLatestLog()
+            }
+        }
+    }
+
     fun deleteConversation(conversationId: String, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
             LocalSupportRepository.deleteConversation(conversationId)
             if (openConversationId == conversationId) {
+                activeLogJob?.cancel()
                 openConversationId = null
                 savedStateHandle.remove<String>(KEY_OPEN)
                 chat = ChatState()
+                activeChatLatestLog = null
+                activeChatLogLoading = false
                 updateDraft("")
             }
             refreshList()
@@ -175,6 +496,7 @@ class SupportViewModel @Inject constructor(
             chat = chat.copy(loaded = true, problem = Problem.NOT_FOUND)
             return
         }
+        val appIdChanged = chat.conversation?.appId != page.conversation?.appId
         chat = chat.copy(
             messages = page.messages,
             cursor = page.cursor,
@@ -185,6 +507,9 @@ class SupportViewModel @Inject constructor(
         page.conversation?.let {
             updateListEntry(it)
             SupportReplyWatcher.markSeen(it.id, it.lastMessageAt)
+        }
+        if (appIdChanged || (activeChatLatestLog == null && !activeChatLogLoading)) {
+            refreshActiveChatLatestLog()
         }
     }
 
@@ -240,6 +565,19 @@ class SupportViewModel @Inject constructor(
         SupportReportSubmitter.watchForReply(appContext, conversation, conversation.id, conversation.game)
     }
 
+    private fun buildUserAttachments(latestLog: DebugReportUtils.LatestRunLog?): List<SupportApi.Attachment> {
+        val log = latestLog ?: return emptyList()
+        return listOf(
+            SupportApi.Attachment(
+                filename = log.displayName,
+                size = log.sizeBytes,
+                url = null,
+                localPath = log.primaryLogFile.absolutePath,
+                timestampMs = log.timestampMs,
+            ),
+        )
+    }
+
     fun send() {
         val id = chat.conversationId
         val text = draft.trim()
@@ -286,15 +624,16 @@ class SupportViewModel @Inject constructor(
     suspend fun requestFix(conversationId: String): SupportApi.FixRequestResult =
         LocalSupportRepository.requestCustomFix(conversationId)
 
-    fun sendLogs(context: Context) {
+    fun sendLogs(context: Context, overrideGame: InstalledGameOption? = null) {
         val id = chat.conversationId
-        val appId = chat.conversation?.appId
+        val currentAppId = chat.conversation?.appId?.takeIf { it.isNotBlank() }
+        val targetAppId = currentAppId ?: overrideGame?.appId?.takeIf { it.isNotBlank() }
         if (id.isEmpty() || uploadProgress != null || chat.sending) return
         if (!AiServerConfig.isConfigured()) {
             chat = chat.copy(actionProblem = Problem.NOT_CONFIGURED)
             return
         }
-        if (appId.isNullOrEmpty()) {
+        if (targetAppId.isNullOrEmpty()) {
             chat = chat.copy(actionProblem = Problem.NO_LOGS)
             return
         }
@@ -303,28 +642,47 @@ class SupportViewModel @Inject constructor(
         chat = chat.copy(actionProblem = null)
         viewModelScope.launch {
             try {
-                val dir = withContext(Dispatchers.IO) { DebugReportUtils.newestReport(appCtx, appId) }
-                if (dir == null) {
-                    chat = chat.copy(actionProblem = Problem.NO_LOGS)
-                    return@launch
-                }
-                val header = withContext(Dispatchers.IO) { DebugReportUtils.readHeader(dir) }
-                    ?: run {
-                        chat = chat.copy(actionProblem = Problem.NO_LOGS)
-                        return@launch
+                if (overrideGame != null && currentAppId == null) {
+                    val bound = LocalSupportRepository.bindConversationAppId(id, overrideGame.appId, overrideGame.name)
+                    if (bound != null && chat.conversationId == id) {
+                        chat = chat.copy(conversation = bound)
+                        updateListEntry(bound)
                     }
-                val attachments = withContext(Dispatchers.IO) { DebugReportUtils.attachmentsIn(dir) }
-                if (!attachments.hasAny()) {
-                    chat = chat.copy(actionProblem = Problem.NO_LOGS)
+                }
+                val latestLog = withContext(Dispatchers.IO) {
+                    DebugReportUtils.findLatestRunLog(appCtx, targetAppId)
+                }
+                if (latestLog == null) {
+                    if (chat.conversationId == id) {
+                        activeChatLatestLog = null
+                        activeChatLogLoading = false
+                        chat = chat.copy(actionProblem = Problem.NO_LOGS)
+                    }
                     return@launch
                 }
                 val text = draft.trim().ifEmpty { null }
+                val prepared = withContext(Dispatchers.IO) {
+                    DebugReportUtils.prepareReportForSubmission(
+                        context = appCtx,
+                        appId = targetAppId,
+                        latestLog = latestLog,
+                        issueText = text.orEmpty(),
+                    )
+                }
+                if (!prepared.attachments.hasAny()) {
+                    if (chat.conversationId == id) {
+                        chat = chat.copy(actionProblem = Problem.NO_LOGS)
+                    }
+                    return@launch
+                }
+                val userAttachments = buildUserAttachments(prepared.latestLog)
                 var lastReported = 0
                 val result = LocalSupportRepository.submitReport(
-                    report = header,
-                    attachments = attachments,
+                    report = prepared.header,
+                    attachments = prepared.attachments,
                     existingConversationId = id,
                     textOverride = text,
+                    userAttachments = userAttachments,
                 ) { progress ->
                     val percent = (progress * 100).toInt()
                     if (percent != lastReported) {
@@ -334,8 +692,8 @@ class SupportViewModel @Inject constructor(
                 }
                 if (chat.conversationId != id) return@launch
                 if (result is ApiResult.Success) {
-                    withContext(Dispatchers.IO) { DebugReportUtils.deleteReport(dir) }
                     if (text != null) updateDraft("")
+                    refreshActiveChatLatestLog()
                     loadLocalChat(id)
                     result.data.conversation?.let { if (it.awaitingReply) onFollowUpPosted(it) }
                 } else {
@@ -377,13 +735,17 @@ class SupportViewModel @Inject constructor(
                 LocalSupportRepository.pollJobOnce(id)
             }
             loadLocalChat(id)
+            refreshActiveChatLatestLog()
         }
     }
 
     fun refreshConversation() {
         val id = chat.conversationId
         if (id.isEmpty()) return
-        viewModelScope.launch { loadLocalChat(id) }
+        viewModelScope.launch {
+            loadLocalChat(id)
+            refreshActiveChatLatestLog()
+        }
     }
 
     fun clearActionProblem() {

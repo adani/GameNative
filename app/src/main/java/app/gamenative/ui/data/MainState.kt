@@ -6,6 +6,12 @@ import app.gamenative.ui.enums.ConnectionState
 import app.gamenative.ui.screen.PluviaScreen
 import com.materialkolor.PaletteStyle
 
+enum class DebugRunMode {
+    NONE,
+    PLAY_CAPTURE,
+    AI_REPORT,
+}
+
 data class MainState(
     val appTheme: AppTheme = AppTheme.NIGHT,
     val paletteStyle: PaletteStyle = PaletteStyle.TonalSpot,
@@ -23,7 +29,7 @@ data class MainState(
     val bootToContainer: Boolean = false,
     val testGraphics: Boolean = false,
     val diagnostics: Boolean = false,
-    val debugRun: Boolean = false,
+    val debugRunMode: DebugRunMode = DebugRunMode.NONE,
     val showBootingSplash: Boolean = false,
     val alreadyClearedBootingSplash: Boolean = false,
     val bootingSplashText: String = "Booting...",
@@ -36,4 +42,7 @@ data class MainState(
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val connectionMessage: String? = null,
     val connectionTimeoutSeconds: Int = 0,
-)
+) {
+    val debugRun: Boolean
+        get() = debugRunMode != DebugRunMode.NONE
+}

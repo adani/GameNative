@@ -101,6 +101,8 @@ public class Container {
     public final String id;
     private String name;
     private String screenSize = DEFAULT_SCREEN_SIZE_16_9;
+    private String unfoldedScreenSize = "";
+    private transient String activeScreenSize = null;
     private String envVars = DEFAULT_ENV_VARS;
     private String graphicsDriver = DEFAULT_GRAPHICS_DRIVER;
     private String dxwrapper = DEFAULT_DXWRAPPER;
@@ -284,6 +286,24 @@ public class Container {
 
     public void setScreenSize(String screenSize) {
         this.screenSize = screenSize;
+    }
+
+    public String getUnfoldedScreenSize() {
+        return unfoldedScreenSize;
+    }
+
+    public void setUnfoldedScreenSize(String unfoldedScreenSize) {
+        this.unfoldedScreenSize = unfoldedScreenSize != null ? unfoldedScreenSize : "";
+    }
+
+    public String getActiveScreenSize() {
+        return (activeScreenSize != null && !activeScreenSize.isEmpty()) ? activeScreenSize : screenSize;
+    }
+
+    public void setActiveScreenSize(String activeScreenSize) {
+        this.activeScreenSize = (activeScreenSize != null && !activeScreenSize.trim().isEmpty())
+                ? activeScreenSize.trim()
+                : null;
     }
 
     public String getEnvVars() {
@@ -876,6 +896,7 @@ public class Container {
             data.put("id", id);
             data.put("name", name);
             data.put("screenSize", screenSize);
+            if (!unfoldedScreenSize.isEmpty()) data.put("unfoldedScreenSize", unfoldedScreenSize);
             data.put("envVars", envVars);
             data.put("cpuList", cpuList);
             data.put("cpuListWoW64", cpuListWoW64);
@@ -993,6 +1014,7 @@ public class Container {
     public void loadData(JSONObject data) throws JSONException {
         wineVersion = WineInfo.MAIN_WINE_VERSION.identifier();
         dxwrapperConfig = "";
+        unfoldedScreenSize = "";
         checkObsoleteOrMissingProperties(data);
 
         for (Iterator<String> it = data.keys(); it.hasNext(); ) {
@@ -1006,6 +1028,9 @@ public class Container {
                     break;
                 case "screenSize" :
                     setScreenSize(data.getString(key));
+                    break;
+                case "unfoldedScreenSize" :
+                    setUnfoldedScreenSize(data.getString(key));
                     break;
                 case "envVars" :
                     setEnvVars(data.getString(key));

@@ -222,6 +222,10 @@ object IntentLaunchManager {
             issues.add("Invalid screen size format: ${config.screenSize}. Expected format: WIDTHxHEIGHT (e.g., 1920x1080)")
         }
 
+        if (config.unfoldedScreenSize.isNotEmpty() && !config.unfoldedScreenSize.matches(Regex("\\d+x\\d+"))) {
+            issues.add("Invalid unfolded screen size format: ${config.unfoldedScreenSize}. Expected format: WIDTHxHEIGHT (e.g., 1920x1080)")
+        }
+
         if (config.cpuList.isNotEmpty() && !config.cpuList.matches(Regex("\\d+(,\\d+)*"))) {
             issues.add("Invalid CPU list format: ${config.cpuList}. Expected comma-separated numbers (e.g., 0,1,2,3)")
         }
@@ -248,6 +252,7 @@ object IntentLaunchManager {
         val config = ContainerData(
             name = if (json.has("name")) json.getString("name") else "",
             screenSize = if (json.has("screenSize")) json.getString("screenSize") else PluviaApp.getDefaultScreenSize(),
+            unfoldedScreenSize = if (json.has("unfoldedScreenSize")) json.getString("unfoldedScreenSize") else "",
             envVars = if (json.has("envVars")) {
                 PackagePathRelocator.relocateEnvVars(json.getString("envVars"), packageName)
             } else {
@@ -326,6 +331,7 @@ object IntentLaunchManager {
             } else {
                 base.screenSize
             },
+            unfoldedScreenSize = override.unfoldedScreenSize.ifEmpty { base.unfoldedScreenSize },
             // Not part of the intent override schema: always the container's own setting.
             gamescopeOutputResolution = base.gamescopeOutputResolution,
             envVars = if (override.envVars != Container.DEFAULT_ENV_VARS) override.envVars else base.envVars,

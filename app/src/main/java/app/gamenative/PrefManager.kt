@@ -282,6 +282,20 @@ object PrefManager {
             setPref(SCREEN_SIZE, value)
         }
 
+    private val UNFOLDED_SCREEN_SIZE = stringPreferencesKey("unfolded_screen_size")
+    var unfoldedScreenSize: String
+        get() = getPref(UNFOLDED_SCREEN_SIZE, "")
+        set(value) {
+            setPref(UNFOLDED_SCREEN_SIZE, value)
+        }
+
+    private val FOLDABLE_DEVICE_DETECTED = booleanPreferencesKey("foldable_device_detected")
+    var foldableDeviceDetected: Boolean
+        get() = getPref(FOLDABLE_DEVICE_DETECTED, false)
+        set(value) {
+            setPref(FOLDABLE_DEVICE_DETECTED, value)
+        }
+
     private val ENV_VARS = stringPreferencesKey("env_vars")
     var envVars: String
         get() = getPref(ENV_VARS, Container.DEFAULT_ENV_VARS)

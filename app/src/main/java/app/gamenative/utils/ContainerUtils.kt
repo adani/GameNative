@@ -155,6 +155,7 @@ object ContainerUtils {
     fun getDefaultContainerData(): ContainerData {
         return ContainerData(
             screenSize = PrefManager.screenSize,
+            unfoldedScreenSize = PrefManager.unfoldedScreenSize,
             envVars = PrefManager.envVars,
             graphicsDriver = PrefManager.graphicsDriver,
             graphicsDriverVersion = PrefManager.graphicsDriverVersion,
@@ -242,6 +243,7 @@ object ContainerUtils {
             return
         }
         PrefManager.screenSize = containerData.screenSize
+        PrefManager.unfoldedScreenSize = containerData.unfoldedScreenSize
         PrefManager.envVars = containerData.envVars
         PrefManager.graphicsDriver = containerData.graphicsDriver
         PrefManager.graphicsDriverVersion = containerData.graphicsDriverVersion
@@ -377,6 +379,7 @@ object ContainerUtils {
         return ContainerData(
             name = container.name,
             screenSize = container.screenSize,
+            unfoldedScreenSize = container.unfoldedScreenSize,
             envVars = container.envVars,
             graphicsDriver = container.graphicsDriver,
             graphicsDriverVersion = container.graphicsDriverVersion,
@@ -834,6 +837,7 @@ object ContainerUtils {
 
         container.name = containerData.name
         container.screenSize = containerData.screenSize
+        container.setUnfoldedScreenSize(containerData.unfoldedScreenSize)
         container.envVars = containerData.envVars
         container.graphicsDriver = containerData.graphicsDriver
         // Save driver config through to container
@@ -1300,6 +1304,7 @@ object ContainerUtils {
             // Use default config with drives
             ContainerData(
                 screenSize = PrefManager.screenSize,
+                unfoldedScreenSize = PrefManager.unfoldedScreenSize,
                 envVars = PrefManager.envVars,
                 cpuList = PrefManager.cpuList,
                 cpuListWoW64 = PrefManager.cpuListWoW64,

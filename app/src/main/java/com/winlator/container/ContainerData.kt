@@ -14,6 +14,7 @@ import kotlin.String
 data class ContainerData(
     val name: String = "",
     val screenSize: String = PluviaApp.getDefaultScreenSize(),
+    val unfoldedScreenSize: String = "",
     val envVars: String = Container.DEFAULT_ENV_VARS,
     val graphicsDriver: String = Container.DEFAULT_GRAPHICS_DRIVER,
     val graphicsDriverVersion: String = "",
@@ -145,6 +146,7 @@ data class ContainerData(
                 mapOf(
                     "name" to state.name,
                     "screenSize" to state.screenSize,
+                    "unfoldedScreenSize" to state.unfoldedScreenSize,
                     "envVars" to state.envVars,
                     "graphicsDriver" to state.graphicsDriver,
                     "graphicsDriverVersion" to state.graphicsDriverVersion,
@@ -239,6 +241,7 @@ data class ContainerData(
                 ContainerData(
                     name = savedMap["name"] as String,
                     screenSize = savedMap["screenSize"] as String,
+                    unfoldedScreenSize = (savedMap["unfoldedScreenSize"] as? String) ?: "",
                     envVars = savedMap["envVars"] as String,
                     graphicsDriver = savedMap["graphicsDriver"] as String,
                     graphicsDriverVersion = savedMap["graphicsDriverVersion"] as String,

@@ -930,7 +930,7 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
 
     /** The container's screen size — the nested (-w/-h) geometry of a gamescope session — or null if unreadable. */
     private int[] gamescopeNestedSize() {
-        return AppUtils.parseScreenSize(container != null ? container.getScreenSize() : null);
+        return AppUtils.parseScreenSize(container != null ? container.getActiveScreenSize() : null);
     }
 
     /** The panel's real pixel size, or null if unreadable; only the shim seed's last-resort fallback. */

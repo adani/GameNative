@@ -71,7 +71,7 @@ object GamescopeSettings {
         val resolution = stored.ifEmpty { OUTPUT_RESOLUTION_DEFAULT }
         return when {
             resolution.equals(OUTPUT_RESOLUTION_OFF, ignoreCase = true) ->
-                container?.screenSize.orEmpty()
+                container?.activeScreenSize.orEmpty()
             resolution.equals(OUTPUT_RESOLUTION_DEVICE, ignoreCase = true) ->
                 PluviaApp.getNativeDisplaySize().orEmpty()
             else -> resolution

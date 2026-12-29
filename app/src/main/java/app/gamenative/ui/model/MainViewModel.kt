@@ -18,6 +18,7 @@ import app.gamenative.db.dao.LibraryPlayHistoryDao
 import app.gamenative.di.IAppTheme
 import app.gamenative.enums.AppTheme
 import app.gamenative.enums.LoginResult
+import app.gamenative.display.FoldableDisplay
 import app.gamenative.display.GameNativeDrm
 import app.gamenative.events.AndroidEvent
 import app.gamenative.events.SteamEvent
@@ -622,6 +623,9 @@ class MainViewModel @Inject constructor(
     }
 
     fun setLaunchedAppId(value: String) {
+        if (value.isNotEmpty()) {
+            FoldableDisplay.captureLaunchPosture()
+        }
         // A dismissed card stays gone for the rest of that boot only.
         bootAdDismissedAtMs = 0L
         _state.update { it.copy(launchedAppId = value) }

@@ -8,6 +8,10 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color.TRANSPARENT
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
@@ -27,7 +31,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.window.layout.WindowInfoTracker
+import app.gamenative.display.FoldableDisplay
 import app.gamenative.ui.component.LastInput
 import app.gamenative.html5.host.PAUSE_MEDIA_JS
 import app.gamenative.html5.host.RESUME_MEDIA_JS
@@ -215,6 +223,16 @@ class MainActivity : ComponentActivity() {
 
     // Add a property to keep a reference to the orientation sensor listener
     private var orientationSensorListener: OrientationEventListener? = null
+    private var hingeSensorManager: SensorManager? = null
+    private var hingeAngleSensor: Sensor? = null
+    private val hingeAngleListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val angle = event?.values?.firstOrNull() ?: return
+            FoldableDisplay.onHingeAngleChanged(angle)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
     private var desiredSystemUiVisible: Boolean = false
 
     // Cover-art image loader; held so we can drop its GPU-backed bitmap cache when
@@ -275,6 +293,17 @@ class MainActivity : ComponentActivity() {
         controllerInputManager?.registerInputDeviceListener(controllerDeviceListener, null)
 
         ContainerUtils.setContainerDefaults(applicationContext)
+
+        FoldableDisplay.refreshHardwareDetection(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                WindowInfoTracker.getOrCreate(this@MainActivity)
+                    .windowLayoutInfo(this@MainActivity)
+                    .collect { layoutInfo ->
+                        FoldableDisplay.onWindowLayoutInfo(layoutInfo)
+                    }
+            }
+        }
 
         handleLaunchIntent(intent)
 
@@ -686,8 +715,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val sensorManager = hingeSensorManager
+                ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager).also {
+                    hingeSensorManager = it
+                }
+            val sensor = hingeAngleSensor
+                ?: sensorManager?.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE).also {
+                    hingeAngleSensor = it
+                }
+            if (sensorManager != null && sensor != null) {
+                sensorManager.registerListener(hingeAngleListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
+        hingeSensorManager?.unregisterListener(hingeAngleListener)
+        FoldableDisplay.onHingeAngleCleared()
         orientationSensorListener?.disable()
         orientationSensorListener = null
         // enable auto-stop behavior if backgrounded

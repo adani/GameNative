@@ -115,6 +115,7 @@ import app.gamenative.filedetect.GameFileDetection
 import app.gamenative.data.LibraryItem
 import app.gamenative.data.ShooterModeConfig
 import app.gamenative.data.SteamApp
+import app.gamenative.display.FoldableDisplay
 import app.gamenative.display.GameNativeDrm
 import app.gamenative.display.GamescopeCommandQueue
 import app.gamenative.display.GamescopeServerComponent
@@ -647,7 +648,15 @@ fun XServerScreen(
     }
 
     val container = remember(appId) {
-        ContainerUtils.getContainer(context, appId)
+        ContainerUtils.getContainer(context, appId).apply {
+            setActiveScreenSize(
+                FoldableDisplay.resolveContainerScreenSize(
+                    screenSize,
+                    unfoldedScreenSize,
+                    FoldableDisplay.launchPosture(),
+                ),
+            )
+        }
     }
     val launchCancel = remember(appId) { AtomicBoolean(false).also { launchCancelled = it } }
     val ui = remember { XServerScreenState(container, context) }
@@ -704,7 +713,7 @@ fun XServerScreen(
                 audioDriver = container.audioDriver,
                 dxwrapper = container.dxWrapper,
                 dxwrapperConfig = DXVKHelper.parseConfig(container.dxWrapperConfig),
-                screenSize = container.screenSize,
+                screenSize = container.activeScreenSize,
             ),
         )
     }
@@ -2792,7 +2801,7 @@ fun XServerScreen(
                         isPortrait,
                         screenWidth,
                         frameLayout.height,
-                        container.screenSize,
+                        container.activeScreenSize,
                     ),
                 )
             }
@@ -2806,7 +2815,7 @@ fun XServerScreen(
                         isPortrait,
                         container.isPortraitBelowCutout,
                         screenWidth,
-                        container.screenSize,
+                        container.activeScreenSize,
                     )
                 }
                 frameLayout.addOnLayoutChangeListener(layoutListener)
@@ -2817,7 +2826,7 @@ fun XServerScreen(
                         isPortrait,
                         container.isPortraitBelowCutout,
                         screenWidth,
-                        container.screenSize,
+                        container.activeScreenSize,
                     )
                 }
             }
@@ -3227,7 +3236,7 @@ fun XServerScreen(
                     isPortrait,
                     container.isPortraitBelowCutout,
                     binding.screenWidth,
-                    container.screenSize,
+                    container.activeScreenSize,
                 )
             }
         },
@@ -5080,7 +5089,7 @@ private fun setupXEnvironment(
         Timber.i("---- Launching Container ----")
         Timber.i("ID: ${container.id}")
         Timber.i("Name: ${container.name}")
-        Timber.i("Screen Size: ${container.screenSize}")
+        Timber.i("Screen Size: ${container.activeScreenSize}")
         Timber.i("Graphics Driver: ${container.graphicsDriver}")
         Timber.i("DX Wrapper: ${container.dxWrapper} (Config: '${container.dxWrapperConfig}')")
         Timber.i("Audio Driver: ${container.audioDriver}")

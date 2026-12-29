@@ -140,6 +140,7 @@ data class PostGameMetricsSummary(
 
         private val SELF_EXITS = setOf("guest_terminated", "processes_exited")
         private const val DEFAULT_SHORT_CRASH_SEC = 90
+        const val DEFAULT_MISSING_LIMITER_FPS = 30
 
         /**
          * True when the session shows concrete crash evidence: a fatal guest crash fingerprint
@@ -193,7 +194,10 @@ data class PostGameMetricsSummary(
                     val cap = effectiveCap!!.toDouble()
                     (if (refresh != null) minOf(refresh, cap) else cap).roundToInt().takeIf { it > 0 }
                 }
-                refresh != null -> OptimizeTarget.fpsTarget(refresh, 0).roundToInt().takeIf { it > 0 }
+                effectiveCap == 0 -> refresh?.let { OptimizeTarget.fpsTarget(it, 0).roundToInt().takeIf { v -> v > 0 } }
+                metrics != null -> (if (refresh != null) minOf(refresh, DEFAULT_MISSING_LIMITER_FPS.toDouble()) else DEFAULT_MISSING_LIMITER_FPS.toDouble())
+                    .roundToInt()
+                    .takeIf { it > 0 }
                 else -> null
             }
 
@@ -301,8 +305,8 @@ data class PostGameMetricsSummary(
             if (targetFps != null && targetFps > 0) {
                 val ratio = avgFps.toDouble() / targetFps
                 return when {
-                    ratio < AVG_FPS_CRITICAL_SHARE || avgFps < AVG_FPS_CRITICAL_ABS -> Severity.CRITICAL
-                    ratio < AVG_FPS_WARN_SHARE || avgFps < AVG_FPS_WARN_ABS -> Severity.WARN
+                    ratio < AVG_FPS_CRITICAL_SHARE || avgFps < minOf(AVG_FPS_CRITICAL_ABS, targetFps) -> Severity.CRITICAL
+                    ratio < AVG_FPS_WARN_SHARE || (targetFps > AVG_FPS_WARN_ABS && avgFps < AVG_FPS_WARN_ABS) -> Severity.WARN
                     else -> Severity.OK
                 }
             }
@@ -318,9 +322,10 @@ data class PostGameMetricsSummary(
             val criticalByTarget = targetFps != null && targetFps > 0 && lowFps < (targetFps * LOW_FPS_CRITICAL_SHARE).roundToInt()
             val warnByTarget = targetFps != null && targetFps > 0 && lowFps < (targetFps * LOW_FPS_WARN_SHARE).roundToInt()
             val warnByDip = avgFps != null && avgFps > 0 && lowFps <= (avgFps * LOW_FPS_DIP_RATIO).roundToInt()
+            val warnByAbs = (targetFps == null || targetFps > AVG_FPS_WARN_ABS) && lowFps < LOW_FPS_WARN_ABS
             return when {
                 lowFps < LOW_FPS_CRITICAL_ABS || criticalByTarget -> Severity.CRITICAL
-                lowFps < LOW_FPS_WARN_ABS || warnByTarget || warnByDip -> Severity.WARN
+                warnByAbs || warnByTarget || warnByDip -> Severity.WARN
                 else -> Severity.OK
             }
         }

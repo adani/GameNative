@@ -1324,7 +1324,13 @@ object OptimizeController {
             val sessionRung = (props["optimize_state"] as? Map<*, *>)?.get("template_id") as? String
             val cap = fpsLimit(container)
             val parsedAfter = Metrics.fromRun(JSONObject(props))
-            val after = if (parsedAfter.fpsCap == null) parsedAfter.copy(fpsCap = cap) else parsedAfter
+            val fallbackCap = if (parseBooleanExtra(container.getExtra(OptimizeFiles.FPS_LIMITER_ENABLED_EXTRA)) == false) {
+                0
+            } else {
+                parsePositiveFpsLimit(container.getExtra(OptimizeFiles.FPS_LIMITER_TARGET_EXTRA))
+                    ?: PostGameMetricsSummary.DEFAULT_MISSING_LIMITER_FPS
+            }
+            val after = if (parsedAfter.fpsCap == null) parsedAfter.copy(fpsCap = fallbackCap) else parsedAfter
             val refresh = context?.let { refreshHz(it) }
             var prefetch: (() -> Unit)? = null
             var cardField: String? = null

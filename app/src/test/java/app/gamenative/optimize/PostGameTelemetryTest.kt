@@ -70,7 +70,7 @@ class PostGameTelemetryTest {
     }
 
     @Test
-    fun fpsCapReadsDisabledLimiterAsZeroAndFallsBackToConfiguredTarget() {
+    fun fpsCapReadsDisabledLimiterAsZeroAndDefaultsMissingContainerLimiterTo30() {
         val disabledLimiter = JSONObject()
             .put("session_length", 120)
             .put(
@@ -81,6 +81,23 @@ class PostGameTelemetryTest {
                 ).toString(),
             )
         assertEquals(0, Metrics.fromRun(disabledLimiter).fpsCap)
+
+        val missingLimiterInContainer = JSONObject()
+            .put("session_length", 120)
+            .put(
+                "container_config",
+                JSONObject().put("extraData", JSONObject()).toString(),
+            )
+        assertEquals(30, Metrics.fromRun(missingLimiterInContainer).fpsCap)
+
+        val containerMissingLimiterWithConfiguredFallback = JSONObject()
+            .put("session_length", 120)
+            .put("fps_cap_configured", 45)
+            .put(
+                "container_config",
+                JSONObject().put("extraData", JSONObject()).toString(),
+            )
+        assertEquals(45, Metrics.fromRun(containerMissingLimiterWithConfiguredFallback).fpsCap)
 
         val powerTargetOnly = JSONObject()
             .put("session_length", 120)

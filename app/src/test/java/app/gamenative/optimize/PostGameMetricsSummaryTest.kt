@@ -102,6 +102,48 @@ class PostGameMetricsSummaryTest {
     }
 
     @Test
+    fun missingContainerLimiterDefaultsTo30FpsWhileDisabledLimiterUsesDisplayTarget() {
+        val smoothAtDefault30 = PostGameMetricsSummary.fromMetrics(
+            Metrics(
+                gameplaySec = 600,
+                steadyFps = 29.0,
+                fpsP5 = 24.0,
+                refreshHz = 60.0,
+            ),
+        )
+        assertEquals(30, smoothAtDefault30.targetFps)
+        assertFalse(smoothAtDefault30.targetFromLimiter)
+        assertEquals(Severity.OK, smoothAtDefault30.avgFpsSeverity)
+        assertEquals(Severity.OK, smoothAtDefault30.lowFpsSeverity)
+
+        val belowDefault30 = PostGameMetricsSummary.fromMetrics(
+            Metrics(
+                gameplaySec = 600,
+                steadyFps = 19.0,
+                refreshHz = 60.0,
+            ),
+        )
+        assertEquals(30, belowDefault30.targetFps)
+        assertEquals(Severity.CRITICAL, belowDefault30.avgFpsSeverity)
+        assertTrue(IssueFlag.AVG_FPS_BELOW_TARGET in belowDefault30.flags)
+
+        val limiterDisabled = PostGameMetricsSummary.fromMetrics(
+            Metrics(
+                gameplaySec = 600,
+                steadyFps = 35.0,
+                fpsCap = 0,
+                refreshHz = 60.0,
+            ),
+        )
+        assertEquals(60, limiterDisabled.targetFps)
+        assertFalse(limiterDisabled.targetFromLimiter)
+        assertEquals(Severity.CRITICAL, limiterDisabled.avgFpsSeverity)
+
+        val noMetrics = PostGameMetricsSummary.fromMetrics(null, trigger = PostGameMetricsSummary.TRIGGER_NO_WINDOW)
+        assertNull(noMetrics.targetFps)
+    }
+
+    @Test
     fun hotBatteryAndThermalThrottlingAreFlaggedCritical() {
         val m = Metrics(
             gameplaySec = 900,

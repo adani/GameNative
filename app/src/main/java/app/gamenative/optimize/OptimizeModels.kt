@@ -197,7 +197,7 @@ data class Metrics(
     companion object {
         /** The server accepts at most this many windows per series in an outcome. */
         const val MAX_REPORT_WINDOWS = 48
-        private const val DEFAULT_CONTAINER_FPS_LIMIT = 60
+        private const val DEFAULT_CONTAINER_FPS_LIMIT = 30
 
         fun fromJson(o: JSONObject?): Metrics? {
             if (o == null || !o.has("gameplay_s")) return null
@@ -261,9 +261,8 @@ data class Metrics(
             if (extra != null) {
                 val enabled = parseBooleanExtra(extra.optStringOrNull(OptimizeFiles.FPS_LIMITER_ENABLED_EXTRA).orEmpty()) ?: true
                 if (!enabled) return 0
-                val target = parsePositiveFpsLimit(extra.optStringOrNull(OptimizeFiles.FPS_LIMITER_TARGET_EXTRA).orEmpty())
-                    ?: DEFAULT_CONTAINER_FPS_LIMIT
-                return target
+                parsePositiveFpsLimit(extra.optStringOrNull(OptimizeFiles.FPS_LIMITER_TARGET_EXTRA).orEmpty())?.let { return it }
+                return run.optIntOrNull("fps_cap_configured")?.takeIf { it > 0 } ?: DEFAULT_CONTAINER_FPS_LIMIT
             }
             return run.optIntOrNull("fps_cap_configured")?.takeIf { it > 0 }
         }

@@ -335,6 +335,7 @@ internal object SessionVerdict {
                         l.gpuBusyP95?.let { put("gpu_busy_p95", it) }
                         l.hotThreadP95?.let { put("hot_thread_p95", it) }
                         put("fps_ceiling_reason", l.fpsCeilingReason)
+                        l.fpsP5?.let { put("fps_p5", round1(it)) }
                         l.fpsP10?.let { put("fps_p10", round1(it)) }
                         l.refreshHz?.let { put("refresh_hz", round1(it)) }
                         l.gpuWorkPerFrame?.let { put("gpu_work_per_frame", round2(it)) }
@@ -549,6 +550,8 @@ internal object SessionVerdict {
         val fpsCeilingReason: String,
         val gpuWorkPerFrame: Double?,
         val windows: List<LoadWindow>,
+        /** 5th percentile of per-second gameplay fps (falls back to all samples on short sessions with >= 5 samples). */
+        val fpsP5: Double? = null,
         /** 10th percentile of per-second gameplay fps. */
         val fpsP10: Double? = null,
         /** The panel refresh rate the sampler saw; null when unknown. */
@@ -570,6 +573,7 @@ internal object SessionVerdict {
     const val GPU_CEILING_P95 = 90
     private const val CEILING_FPS_PERCENTILE = 0.9
     private const val WINDOW_SEC = 300
+    private const val MIN_SHORT_P5_SAMPLES = 5
 
     /**
      * GPU work per frame: GPU busy (0-1) x GPU clock in MHz / fps, from window means. Thermal clock swings move fps
@@ -618,12 +622,14 @@ internal object SessionVerdict {
             )
         }
         val gameplayWork = (if (windows.size >= 3) windows.drop(1) else windows).mapNotNull { it.gpuWorkPerFrame }
+        val p5Samples = if (g.isNotEmpty()) g else all.takeIf { it.size >= MIN_SHORT_P5_SAMPLES }.orEmpty()
         return Load(
             gpuBusyP95 = gpuP95,
             hotThreadP95 = hotP95,
             fpsCeilingReason = fpsCeilingReason(steadyFps, ceiling, input.fpsCap, input.refreshHz, gpuP95, hotP95),
             gpuWorkPerFrame = median(gameplayWork),
             windows = windows.takeIf { ws -> ws.any { it.gpuWorkPerFrame != null || it.gpuClockMhz != null } }.orEmpty(),
+            fpsP5 = percentile(p5Samples.map { it.fps.toDouble() }, 0.05),
             fpsP10 = percentile(g.map { it.fps.toDouble() }, 0.10),
             refreshHz = input.refreshHz.takeIf { it > 0 },
         )

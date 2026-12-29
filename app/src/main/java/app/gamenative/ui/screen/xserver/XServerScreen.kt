@@ -5826,6 +5826,7 @@ private fun exit(
     val exitProperties = OptimizeController.exitProperties(
         (frameRating?.context ?: PluviaApp.xServerView?.context)?.applicationContext, container, sessionProperties,
     )
+    SessionReport.recordLastExit(appId, exitProperties)
     PostHog.capture(
         event = "game_exited",
         properties = exitProperties,

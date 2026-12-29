@@ -105,8 +105,12 @@ import app.gamenative.billing.Membership
 import app.gamenative.billing.PlayBilling
 import app.gamenative.api.DebugReportApi
 import app.gamenative.api.SupportApi
+import app.gamenative.optimize.Metrics
+import app.gamenative.optimize.PostGameMetricsSummary
 import app.gamenative.ui.component.dialog.AccountSignInDialog
 import app.gamenative.ui.component.dialog.OptimizeCardHost
+import app.gamenative.ui.component.dialog.PostGameCrashDialog
+import app.gamenative.ui.component.dialog.PostGameCrashOffer
 import app.gamenative.ui.component.dialog.ContainerConfigDialog
 import app.gamenative.ui.component.dialog.DebugPreRunDialog
 import app.gamenative.ui.component.dialog.DebugReportDialog
@@ -519,8 +523,32 @@ fun PluviaMain(
     }
     var aiServerConfigVisible by rememberSaveable { mutableStateOf(false) }
     var pendingSubmitAfterConfig by remember { mutableStateOf(false) }
-    var aiDebugOfferAppId by rememberSaveable { mutableStateOf("") }
-    var aiDebugOfferTrigger by rememberSaveable { mutableStateOf("") }
+    var postGameCrashAppId by rememberSaveable { mutableStateOf("") }
+    var postGameCrashTrigger by rememberSaveable { mutableStateOf("") }
+    var postGameCrashOffer by remember { mutableStateOf<PostGameCrashOffer?>(null) }
+    LaunchedEffect(postGameCrashAppId, postGameCrashTrigger) {
+        if (postGameCrashAppId.isEmpty()) {
+            postGameCrashOffer = null
+            return@LaunchedEffect
+        }
+        val appId = postGameCrashAppId
+        val trigger = postGameCrashTrigger
+        val offerGame = withContext(Dispatchers.IO) { ContainerUtils.resolveGameName(appId) }
+        val latestMetrics = if (trigger == FirstGameFollowUp.HELP_TRIGGER) {
+            null
+        } else {
+            SessionReport.latestExitSnapshotJson(appId)?.let(Metrics::fromRun)
+        }
+        postGameCrashOffer = PostGameCrashOffer(
+            appId = appId,
+            gameName = offerGame,
+            trigger = trigger,
+            summary = PostGameMetricsSummary.fromMetrics(
+                metrics = latestMetrics,
+                trigger = trigger,
+            ),
+        )
+    }
     var debugPreRunVisible by rememberSaveable { mutableStateOf(false) }
     var debugPreRunAppId by rememberSaveable { mutableStateOf("") }
     var debugPreRunOffline by rememberSaveable { mutableStateOf(false) }
@@ -945,24 +973,9 @@ fun PluviaMain(
                 }
 
                 is MainViewModel.MainUiEvent.ShowAiDebugOffer -> {
-                    aiDebugOfferAppId = event.appId
-                    aiDebugOfferTrigger = event.trigger
                     trackAiDebugOffer("ai_debug_offer_shown", event.appId, event.trigger)
-                    // Asked for from the first-game screen: no crash and no early end is known, so the text names neither.
-                    val asked = event.trigger == FirstGameFollowUp.HELP_TRIGGER
-                    val offerGame = ContainerUtils.resolveGameName(event.appId)
-                    val offerMessage = context.getString(
-                        if (asked) R.string.debug_offer_message_asked else R.string.debug_offer_message,
-                        offerGame,
-                    )
-                    msgDialogState = MessageDialogState(
-                        visible = true,
-                        type = DialogType.AI_DEBUG_OFFER,
-                        title = if (asked) context.getString(R.string.first_game_retry_help, offerGame) else context.getString(R.string.debug_offer_title),
-                        message = offerMessage,
-                        confirmBtnText = context.getString(R.string.debug_offer_confirm),
-                        dismissBtnText = context.getString(R.string.close),
-                    )
+                    postGameCrashAppId = event.appId
+                    postGameCrashTrigger = event.trigger
                 }
             }
         }
@@ -1555,31 +1568,6 @@ fun PluviaMain(
             }
         }
 
-        DialogType.AI_DEBUG_OFFER -> {
-            onConfirmClick = {
-                setMessageDialogState(MessageDialogState(false))
-                if (aiDebugOfferAppId.isNotEmpty()) {
-                    trackAiDebugOffer("ai_debug_offer_accepted", aiDebugOfferAppId, aiDebugOfferTrigger)
-                    SupportSession.clearRun(aiDebugOfferAppId)
-                    debugPreRunAppId = aiDebugOfferAppId
-                    debugPreRunOffline = viewModel.isOffline.value
-                    debugPreRunVisible = true
-                }
-            }
-            onDismissClick = {
-                setMessageDialogState(MessageDialogState(false))
-                if (aiDebugOfferAppId.isNotEmpty()) {
-                    trackAiDebugOffer("ai_debug_offer_dismissed", aiDebugOfferAppId, aiDebugOfferTrigger)
-                }
-            }
-            onDismissRequest = {
-                setMessageDialogState(MessageDialogState(false))
-                if (aiDebugOfferAppId.isNotEmpty()) {
-                    trackAiDebugOffer("ai_debug_offer_dismissed", aiDebugOfferAppId, aiDebugOfferTrigger)
-                }
-            }
-        }
-
         DialogType.WORKSHOP_UPDATE_PROMPT -> {
             onConfirmClick = {
                 workshopUpdateDeferred?.complete(true)
@@ -2002,10 +1990,47 @@ fun PluviaMain(
                 },
             )
 
+            postGameCrashOffer?.let { crashOffer ->
+                PostGameCrashDialog(
+                    offer = crashOffer,
+                    onStartDebugRun = {
+                        postGameCrashAppId = ""
+                        postGameCrashTrigger = ""
+                        postGameCrashOffer = null
+                        trackAiDebugOffer("ai_debug_offer_accepted", crashOffer.appId, crashOffer.trigger)
+                        SupportSession.clearRun(crashOffer.appId)
+                        debugPreRunAppId = crashOffer.appId
+                        debugPreRunOffline = viewModel.isOffline.value
+                        debugPreRunVisible = true
+                    },
+                    onOpenSupportConversation = { conversationId ->
+                        postGameCrashAppId = ""
+                        postGameCrashTrigger = ""
+                        postGameCrashOffer = null
+                        trackAiDebugOffer("ai_debug_offer_accepted", crashOffer.appId, crashOffer.trigger)
+                        SteamService.keepAlive = false
+                        SupportSession.pendingConversationId.value = conversationId
+                        navController.navigate(PluviaScreen.Support.route) { launchSingleTop = true }
+                    },
+                    onDismiss = {
+                        postGameCrashAppId = ""
+                        postGameCrashTrigger = ""
+                        postGameCrashOffer = null
+                        trackAiDebugOffer("ai_debug_offer_dismissed", crashOffer.appId, crashOffer.trigger)
+                    },
+                )
+            }
+
             OptimizeCardHost(
                 gameRunning = state.currentScreen == PluviaScreen.XServer,
                 blocked = msgDialogState.visible || gameFeedbackState.visible || debugReportState.visible ||
-                    membershipPlansVisible || membershipSignInVisible || aiServerConfigVisible,
+                    membershipPlansVisible || membershipSignInVisible || aiServerConfigVisible ||
+                    postGameCrashOffer != null,
+                onOpenSupportConversation = { conversationId ->
+                    SteamService.keepAlive = false
+                    SupportSession.pendingConversationId.value = conversationId
+                    navController.navigate(PluviaScreen.Support.route) { launchSingleTop = true }
+                },
             )
 
             Box(modifier = Modifier.zIndex(10f)) {

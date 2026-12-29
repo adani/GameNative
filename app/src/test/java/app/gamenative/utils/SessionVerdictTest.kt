@@ -432,4 +432,25 @@ class SessionVerdictTest {
         val verdict = r.properties()["perf_verdict"] as Map<*, *>
         assertFalse(verdict.containsKey("gpu_work_by_5min"))
     }
+
+    @Test
+    fun reportsFpsP5OnGameplayDipsAndShortSessions() {
+        val dipping = gameplay(100) { t ->
+            val sec = t - SessionVerdict.WARMUP_SEC
+            val fps = if (sec < 5) 14f else if (sec < 10) 24f else 58f
+            base(t, fps = fps, gpu = 80, gpuMhz = 700, cpu = 40, hot = 50)
+        }
+        val r = computeLoad(dipping, fpsCap = 60, refreshHz = 60.0)
+        val verdict = r.properties()["perf_verdict"] as Map<*, *>
+        assertEquals(14.0, verdict["fps_p5"])
+        assertEquals(24.0, verdict["fps_p10"])
+
+        val shortCrash = (0 until 20).map { t ->
+            base(t, fps = if (t == 0) 9f else 48f, gpu = 50, gpuMhz = 500, cpu = 30, hot = 40)
+        }
+        val shortResult = computeLoad(shortCrash, fpsCap = 60, refreshHz = 60.0)
+        val shortVerdict = shortResult.properties()["perf_verdict"] as Map<*, *>
+        assertEquals(9.0, shortVerdict["fps_p5"])
+        assertNull(shortVerdict["fps_p10"])
+    }
 }

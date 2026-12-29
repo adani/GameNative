@@ -1,5 +1,7 @@
 package app.gamenative.optimize
 
+import app.gamenative.ui.component.parseBooleanExtra
+import app.gamenative.ui.component.parsePositiveFpsLimit
 import app.gamenative.utils.SessionVerdict
 import java.time.Instant
 import org.json.JSONArray
@@ -39,6 +41,8 @@ data class Metrics(
     val gpuWorkPerFrame: Double? = null,
     /** GPU work per frame of each five-minute window, oldest first; null where the window has no GPU busy or clock. */
     val gpuWorkBy5Min: List<Double?> = emptyList(),
+    /** 5th percentile of per-second gameplay fps (perf_verdict.fps_p5). */
+    val fpsP5: Double? = null,
     /** 10th percentile of per-second gameplay fps (perf_verdict.fps_p10). */
     val fpsP10: Double? = null,
     /** Session frame time median and p99 in ms (game_exited frame_p50_ms, frame_p99_ms). */
@@ -46,6 +50,16 @@ data class Metrics(
     val frameTimeP99Ms: Double? = null,
     /** Panel refresh rate in Hz (perf_verdict.refresh_hz, else display_refresh_hz). */
     val refreshHz: Double? = null,
+    /** Configured FPS limiter cap for the session (0 = uncapped, null = unknown). */
+    val fpsCap: Int? = null,
+    /** Battery temperature at session exit and start in °C; null when not read. */
+    val batteryTempC: Int? = null,
+    val batteryTempStartC: Int? = null,
+    /** Peak device skin temperature of the session in °C (perf_by_5min skin_temp_max); null when not read. */
+    val skinTempMax: Int? = null,
+    /** Total session length in seconds (including warmup/loading) and total frames rendered. */
+    val sessionLengthSec: Int? = null,
+    val totalFrames: Long? = null,
     /** The crash fingerprint of the guest output at exit (game_exited crash_fingerprint kind, code, hash); null when none. */
     val crashKind: String? = null,
     val crashCode: String? = null,
@@ -120,6 +134,13 @@ data class Metrics(
         cpuTempMax?.let { put("cpu_temp_max", it) }
         gpuTempMax?.let { put("gpu_temp_max", it) }
         thermalPeak?.let { put("thermal_peak", it) }
+        fpsP5?.let { put("fps_p5", it) }
+        fpsCap?.let { put("fps_cap", it) }
+        batteryTempC?.let { put("battery_temp_c", it) }
+        batteryTempStartC?.let { put("battery_temp_start_c", it) }
+        skinTempMax?.let { put("skin_temp_max", it) }
+        sessionLengthSec?.let { put("session_length_s", it) }
+        totalFrames?.let { put("total_frames", it) }
         crashKind?.let { put("crash_kind", it) }
         crashCode?.let { put("crash_code", it) }
         crashHash?.let { put("crash_hash", it) }
@@ -176,6 +197,7 @@ data class Metrics(
     companion object {
         /** The server accepts at most this many windows per series in an outcome. */
         const val MAX_REPORT_WINDOWS = 48
+        private const val DEFAULT_CONTAINER_FPS_LIMIT = 60
 
         fun fromJson(o: JSONObject?): Metrics? {
             if (o == null || !o.has("gameplay_s")) return null
@@ -203,10 +225,17 @@ data class Metrics(
                 fpsCeilingReason = o.optStringOrNull("fps_ceiling_reason"),
                 gpuWorkPerFrame = o.optDoubleOrNull("gpu_work_per_frame")?.takeIf { it > 0 },
                 gpuWorkBy5Min = o.optJSONArray("gpu_work_by_5min").works(),
+                fpsP5 = o.optDoubleOrNull("fps_p5"),
                 fpsP10 = o.optDoubleOrNull("fps_p10"),
                 frameTimeP50Ms = o.optDoubleOrNull("frame_time_p50_ms"),
                 frameTimeP99Ms = o.optDoubleOrNull("frame_time_p99_ms"),
                 refreshHz = o.optDoubleOrNull("refresh_hz")?.takeIf { it > 0 },
+                fpsCap = o.optIntOrNull("fps_cap")?.takeIf { it >= 0 },
+                batteryTempC = o.optIntOrNull("battery_temp_c")?.takeIf { it > 0 },
+                batteryTempStartC = o.optIntOrNull("battery_temp_start_c")?.takeIf { it > 0 },
+                skinTempMax = o.optIntOrNull("skin_temp_max")?.takeIf { it > 0 },
+                sessionLengthSec = o.optIntOrNull("session_length_s")?.takeIf { it >= 0 },
+                totalFrames = o.optLongOrNull("total_frames")?.takeIf { it >= 0L },
                 crashKind = o.optStringOrNull("crash_kind"),
                 crashCode = o.optStringOrNull("crash_code"),
                 crashHash = o.optStringOrNull("crash_hash"),
@@ -220,6 +249,23 @@ data class Metrics(
                 basis = VerdictBasis.fromJson(o.optJSONObject("basis")),
                 onExternalPower = o.optBooleanOrNull("on_external_power"),
             )
+        }
+
+        private fun fpsCapFromRun(run: JSONObject): Int? {
+            val containerObj = when (val raw = run.opt("container_config")) {
+                is JSONObject -> raw
+                is String -> runCatching { JSONObject(raw) }.getOrNull()
+                else -> null
+            }
+            val extra = containerObj?.optJSONObject("extraData")
+            if (extra != null) {
+                val enabled = parseBooleanExtra(extra.optStringOrNull(OptimizeFiles.FPS_LIMITER_ENABLED_EXTRA).orEmpty()) ?: true
+                if (!enabled) return 0
+                val target = parsePositiveFpsLimit(extra.optStringOrNull(OptimizeFiles.FPS_LIMITER_TARGET_EXTRA).orEmpty())
+                    ?: DEFAULT_CONTAINER_FPS_LIMIT
+                return target
+            }
+            return run.optIntOrNull("fps_cap_configured")?.takeIf { it > 0 }
         }
 
         /** Reads a SessionReport run record (the game_exited properties). */
@@ -254,10 +300,17 @@ data class Metrics(
                 fpsCeilingReason = verdict?.optStringOrNull("fps_ceiling_reason"),
                 gpuWorkPerFrame = verdict?.optDoubleOrNull("gpu_work_per_frame")?.takeIf { it > 0 },
                 gpuWorkBy5Min = work,
+                fpsP5 = verdict?.optDoubleOrNull("fps_p5"),
                 fpsP10 = verdict?.optDoubleOrNull("fps_p10"),
                 frameTimeP50Ms = run.optDoubleOrNull("frame_p50_ms")?.takeIf { it > 0 },
                 frameTimeP99Ms = run.optDoubleOrNull("frame_p99_ms")?.takeIf { it > 0 },
                 refreshHz = (verdict?.optDoubleOrNull("refresh_hz") ?: run.optDoubleOrNull("display_refresh_hz"))?.takeIf { it > 0 },
+                fpsCap = fpsCapFromRun(run),
+                batteryTempC = run.optIntOrNull("battery_temp_c")?.takeIf { it > 0 },
+                batteryTempStartC = run.optIntOrNull("battery_temp_start_c")?.takeIf { it > 0 },
+                skinTempMax = perf.mapNotNull { it.optIntOrNull("skin_temp_max")?.takeIf { t -> t > 0 } }.maxOrNull(),
+                sessionLengthSec = run.optIntOrNull("session_length")?.takeIf { it >= 0 },
+                totalFrames = run.optLongOrNull("total_frames")?.takeIf { it >= 0L },
                 crashKind = fingerprint?.optStringOrNull("kind"),
                 crashCode = fingerprint?.optStringOrNull("code"),
                 crashHash = run.optStringOrNull("crash_fingerprint_hash") ?: fingerprint?.optStringOrNull("hash"),

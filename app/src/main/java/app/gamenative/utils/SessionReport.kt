@@ -198,6 +198,41 @@ object SessionReport {
     }
 
     private const val MAX_RUN_FILES = 30
+    private data class ExitSnapshot(val json: String, val recordedAtMs: Long)
+    private val lastExitSnapshots = java.util.concurrent.ConcurrentHashMap<String, ExitSnapshot>()
+
+    /** Clears any cached in-memory exit snapshot when a new game session starts for [appId]. */
+    fun clearLastExit(appId: String) {
+        if (appId.isBlank()) return
+        lastExitSnapshots.remove(appId)
+    }
+
+    /** Records the latest exit properties synchronously so post-game dialogs do not race async [recordRun]. */
+    fun recordLastExit(appId: String, properties: Map<String, Any>, recordedAtMs: Long = System.currentTimeMillis()) {
+        if (appId.isBlank()) return
+        runCatching { lastExitSnapshots[appId] = ExitSnapshot(JSONObject(properties).toString(), recordedAtMs) }
+            .onFailure { Timber.w(it, "SessionReport: record last exit snapshot failed") }
+    }
+
+    /** Returns only the in-memory exit snapshot recorded at or after [minRecordedAtMs], never falling back to older disk runs. */
+    fun latestExitSnapshotJson(appId: String, minRecordedAtMs: Long = 0L): JSONObject? {
+        if (appId.isBlank()) return null
+        val snap = lastExitSnapshots[appId] ?: return null
+        if (snap.recordedAtMs < minRecordedAtMs) return null
+        return runCatching { JSONObject(snap.json) }.getOrNull()
+    }
+
+    /** Returns the latest run JSON for [appId], preferring the synchronous in-memory exit snapshot over disk. */
+    fun latestRunJson(context: Context?, appId: String): JSONObject? {
+        latestExitSnapshotJson(appId)?.let { return it }
+        if (context == null || appId.isBlank()) return null
+        return runCatching { lastRunFile(context, appId)?.readText()?.let(::JSONObject) }.getOrNull()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun clearLastExitSnapshots() {
+        lastExitSnapshots.clear()
+    }
 
     private fun lastRunFile(context: Context, appId: String): File? {
         val home = File(com.winlator.xenvironment.ImageFs.find(context).rootDir, "home/${com.winlator.xenvironment.ImageFs.USER}-$appId")

@@ -1322,9 +1322,10 @@ object OptimizeController {
         try {
             val store = OptimizeStore(container.rootDir)
             val sessionRung = (props["optimize_state"] as? Map<*, *>)?.get("template_id") as? String
-            val after = Metrics.fromRun(JSONObject(props))
-            val refresh = context?.let { refreshHz(it) }
             val cap = fpsLimit(container)
+            val parsedAfter = Metrics.fromRun(JSONObject(props))
+            val after = if (parsedAfter.fpsCap == null) parsedAfter.copy(fpsCap = cap) else parsedAfter
+            val refresh = context?.let { refreshHz(it) }
             var prefetch: (() -> Unit)? = null
             var cardField: String? = null
             var offer: FirstOffer? = null

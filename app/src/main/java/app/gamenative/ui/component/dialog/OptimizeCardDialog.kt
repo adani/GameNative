@@ -51,7 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.gamenative.PrefManager
 import app.gamenative.R
+import app.gamenative.api.AiServerConfig
 import app.gamenative.billing.Membership
 import app.gamenative.optimize.Entitlement
 import app.gamenative.optimize.EntitlementLine
@@ -64,6 +66,7 @@ import app.gamenative.optimize.OptimizeJudge
 import app.gamenative.optimize.OptimizeProfile
 import app.gamenative.optimize.OptimizeStatus
 import app.gamenative.optimize.OptimizeTarget
+import app.gamenative.optimize.PostGameMetricsSummary
 import app.gamenative.ui.component.BenefitRow
 import app.gamenative.ui.component.GradientBorderSurface
 import app.gamenative.ui.component.HeroBadge
@@ -71,17 +74,22 @@ import app.gamenative.ui.component.MetricDeltaTile
 import app.gamenative.ui.component.PremiumDialogButton
 import app.gamenative.ui.component.PremiumTextButton
 import app.gamenative.ui.component.requestFocusAfterLayout
+import app.gamenative.ui.screen.support.PostGameAiHandoff
 import app.gamenative.ui.theme.PluviaTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /** Shows the waiting Optimize card once the user is back on the library or game screen. */
 @Composable
-fun OptimizeCardHost(gameRunning: Boolean, blocked: Boolean) {
+fun OptimizeCardHost(
+    gameRunning: Boolean,
+    blocked: Boolean,
+    onOpenSupportConversation: (String) -> Unit = {},
+) {
     val request by OptimizeController.cardRequest.collectAsState()
     val current = request ?: return
     if (gameRunning || blocked) return
-    OptimizeCardDialog(current)
+    OptimizeCardDialog(current, onOpenSupportConversation)
 }
 
 /** The diagnosis; [afterMin] is how long the session ran before frames started dropping, when it did. */
@@ -155,7 +163,12 @@ private const val DISCORD_INVITE_URL = "https://discord.gg/2hKv4VfZfE"
 /** The same report by email, for players not on Discord. */
 private const val SUPPORT_EMAIL = "support@gamenative.app"
 
-private data class CardAction(val text: String, val subtitle: String? = null, val onClick: () -> Unit)
+private data class CardAction(
+    val text: String,
+    val subtitle: String? = null,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
 
 /** Everything one card kind shows; [OptimizeCardLayout] lays it out the same way for every kind. */
 private data class CardSpec(
@@ -168,7 +181,9 @@ private data class CardSpec(
     val showEntitlement: Boolean = false,
     val benefits: List<CardBenefit> = emptyList(),
     val tiles: List<CardTile> = emptyList(),
+    val metricsSummary: PostGameMetricsSummary? = null,
     val primary: CardAction,
+    val agentAction: CardAction? = null,
     val secondary: CardAction? = null,
     val tertiary: CardAction? = null,
     val premiumBorder: Boolean = false,
@@ -249,7 +264,10 @@ private fun resultTiles(card: OptimizeCard): List<CardTile> {
 }
 
 @Composable
-private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
+private fun OptimizeCardDialog(
+    request: OptimizeController.CardRequest,
+    onOpenSupportConversation: (String) -> Unit,
+) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
@@ -266,6 +284,22 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
     }
     val suggested = if (heatHint) OptimizeProfile.POWER else card.profile.takeIf { card.kind == OptimizeCard.FIRST }
 
+    val configuredUrl by PrefManager.aiServerBaseUrlState
+    val useMock by PrefManager.aiUseBuiltInMockState
+    val aiServerConfigured = remember(configuredUrl, useMock) {
+        !PrefManager.hideAiFeatures && AiServerConfig.isConfigured()
+    }
+    val aiServerLabel = remember(configuredUrl, useMock) { AiServerConfig.displayLabel() }
+    val sessionSummary = remember(card) {
+        card.metrics?.let {
+            PostGameMetricsSummary.fromMetrics(
+                metrics = it,
+                fallbackFpsCap = card.capFps.takeIf { card.kind != OptimizeCard.CAP },
+            )
+        }
+    }
+    var invokingAi by remember(request.appId, request.card) { mutableStateOf(false) }
+
     fun answer(action: String, profile: OptimizeProfile? = null) =
         OptimizeController.answer(context, request.appId, card, action, profile)
 
@@ -274,9 +308,43 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
         scope.launch { gate.require(request.appId) { answer(OptimizeCards.ACTION_OPTIMIZE, profile) } }
     }
 
+    @Composable
+    fun byoAgentAction(mode: PostGameAiHandoff.Mode): CardAction? {
+        if (!aiServerConfigured) return null
+        val label = when {
+            invokingAi -> stringResource(R.string.postgame_ai_sending)
+            mode == PostGameAiHandoff.Mode.FIX_CRASH -> stringResource(R.string.postgame_ai_fix_button)
+            else -> stringResource(R.string.postgame_ai_optimize_button)
+        }
+        val subtitle = aiServerLabel?.let { stringResource(R.string.postgame_ai_subtitle, it) }
+        return CardAction(
+            text = label,
+            subtitle = subtitle,
+            enabled = !invokingAi,
+        ) {
+            if (invokingAi) return@CardAction
+            invokingAi = true
+            scope.launch {
+                val outcome = PostGameAiHandoff.invoke(
+                    context = context,
+                    appId = request.appId,
+                    gameName = name,
+                    summary = sessionSummary,
+                    mode = mode,
+                    diagnosisClass = card.cls ?: card.metrics?.cls,
+                )
+                invokingAi = false
+                if (outcome is PostGameAiHandoff.Outcome.Started) {
+                    answer(OptimizeCards.ACTION_DISMISSED)
+                    onOpenSupportConversation(outcome.conversationId)
+                }
+            }
+        }
+    }
+
     val ok = stringResource(R.string.ok)
-    val notNow = CardAction(stringResource(R.string.optimize_card_not_now)) { answer(OptimizeCards.ACTION_NOT_NOW) }
-    val never = CardAction(stringResource(R.string.optimize_card_never)) { answer(OptimizeCards.ACTION_NEVER) }
+    val notNow = CardAction(stringResource(R.string.optimize_card_not_now), enabled = !invokingAi) { answer(OptimizeCards.ACTION_NOT_NOW) }
+    val never = CardAction(stringResource(R.string.optimize_card_never), enabled = !invokingAi) { answer(OptimizeCards.ACTION_NEVER) }
     val showEntitlement = card.kind != OptimizeCard.ENTITLEMENT && card.kind != OptimizeCard.NO_RULE
     val success = OptimizeAccent(Icons.Filled.CheckCircle, PluviaTheme.colors.accentSuccess)
 
@@ -287,14 +355,16 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
             subtitle = evidenceText(OptimizeEvidence.line(card.cls, card.metrics)),
             body = offerText(OptimizeEvidence.offer(card.cls, card.metrics, card.expectedFps)),
             showEntitlement = showEntitlement,
+            metricsSummary = sessionSummary,
             benefits = listOf(undoBenefit()),
-            primary = CardAction(stringResource(R.string.option_optimize), subtitle = stringResource(chosen.title)) {
+            primary = CardAction(stringResource(R.string.option_optimize), subtitle = stringResource(chosen.title), enabled = !invokingAi) {
                 if (!choosing) {
                     choosing = true
                 } else {
                     optimizeChosen()
                 }
             },
+            agentAction = byoAgentAction(PostGameAiHandoff.Mode.OPTIMIZE_CONFIG),
             secondary = notNow,
             tertiary = never,
         )
@@ -302,14 +372,16 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
             title = stringResource(R.string.optimize_cap_title, name, card.capFps ?: OptimizeCards.CAP_HEAT_FPS.toInt()),
             accent = optimizeAccentFor("thermal_gpu"),
             showEntitlement = showEntitlement,
+            metricsSummary = sessionSummary,
             benefits = listOf(
                 CardBenefit(stringResource(R.string.optimize_cap_body), Icons.Filled.Thermostat, PluviaTheme.colors.accentWarning),
                 undoBenefit(),
             ),
-            primary = CardAction(stringResource(R.string.optimize_cap_yes)) {
+            primary = CardAction(stringResource(R.string.optimize_cap_yes), enabled = !invokingAi) {
                 val profile = card.profile
                 scope.launch { gate.require(request.appId) { answer(OptimizeCards.ACTION_CAP, profile) } }
             },
+            agentAction = byoAgentAction(PostGameAiHandoff.Mode.OPTIMIZE_CONFIG),
             secondary = notNow,
         )
         OptimizeCard.HELPED -> {
@@ -328,6 +400,7 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
                 accent = if (visible) success else OptimizeAccent(Icons.Filled.Tune, PluviaTheme.colors.textMuted),
                 showEntitlement = showEntitlement,
                 tiles = tiles,
+                metricsSummary = sessionSummary.takeIf { tiles.isEmpty() },
                 benefits = if (visible) {
                     listOfNotNull(measured?.let { CardBenefit(it, Icons.Filled.Speed, PluviaTheme.colors.accentCyan) })
                 } else {
@@ -356,12 +429,14 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
                 ?: stringResource(R.string.optimize_after_no_change),
             accent = OptimizeAccent(Icons.Filled.Tune, PluviaTheme.colors.textMuted),
             showEntitlement = showEntitlement,
+            metricsSummary = sessionSummary,
             primary = if (card.nothingNext) {
-                CardAction(stringResource(R.string.optimize_stop_here)) { answer(OptimizeCards.ACTION_STOP) }
+                CardAction(stringResource(R.string.optimize_stop_here), enabled = !invokingAi) { answer(OptimizeCards.ACTION_STOP) }
             } else {
-                CardAction(stringResource(R.string.optimize_keep_going)) { answer(OptimizeCards.ACTION_KEEP_GOING) }
+                CardAction(stringResource(R.string.optimize_keep_going), enabled = !invokingAi) { answer(OptimizeCards.ACTION_KEEP_GOING) }
             },
-            secondary = if (card.nothingNext) null else CardAction(stringResource(R.string.optimize_stop_here)) { answer(OptimizeCards.ACTION_STOP) },
+            agentAction = byoAgentAction(PostGameAiHandoff.Mode.OPTIMIZE_CONFIG),
+            secondary = if (card.nothingNext) null else CardAction(stringResource(R.string.optimize_stop_here), enabled = !invokingAi) { answer(OptimizeCards.ACTION_STOP) },
         )
         OptimizeCard.WORSE -> CardSpec(
             title = if (card.outcome == OptimizeCard.OUTCOME_CRASH) {
@@ -372,18 +447,25 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
             },
             accent = OptimizeAccent(Icons.AutoMirrored.Filled.Undo, PluviaTheme.colors.accentWarning),
             showEntitlement = showEntitlement,
-            primary = CardAction(ok) { answer(OptimizeCards.ACTION_OK) },
+            metricsSummary = sessionSummary,
+            primary = CardAction(ok, enabled = !invokingAi) { answer(OptimizeCards.ACTION_OK) },
+            agentAction = byoAgentAction(
+                if (card.outcome == OptimizeCard.OUTCOME_CRASH) PostGameAiHandoff.Mode.FIX_CRASH else PostGameAiHandoff.Mode.OPTIMIZE_CONFIG,
+            ),
         )
         OptimizeCard.EXHAUSTED -> CardSpec(
             title = stringResource(R.string.optimize_after_exhausted, name),
             accent = OptimizeAccent(Icons.Filled.Flag, PluviaTheme.colors.accentCyan),
             showEntitlement = showEntitlement,
-            primary = CardAction(stringResource(R.string.optimize_keep_changes)) { answer(OptimizeCards.ACTION_KEEP_CHANGES) },
-            tertiary = CardAction(stringResource(R.string.optimize_undo_all)) { answer(OptimizeCards.ACTION_UNDO_ALL) },
+            metricsSummary = sessionSummary,
+            primary = CardAction(stringResource(R.string.optimize_keep_changes), enabled = !invokingAi) { answer(OptimizeCards.ACTION_KEEP_CHANGES) },
+            agentAction = byoAgentAction(PostGameAiHandoff.Mode.OPTIMIZE_CONFIG),
+            tertiary = CardAction(stringResource(R.string.optimize_undo_all), enabled = !invokingAi) { answer(OptimizeCards.ACTION_UNDO_ALL) },
         )
         OptimizeCard.SHORT -> CardSpec(
             title = stringResource(R.string.optimize_after_short),
             accent = OptimizeAccent(Icons.Filled.HourglassTop, PluviaTheme.colors.accentCyan),
+            metricsSummary = sessionSummary,
             benefits = listOf(playBenefit()),
             primary = CardAction(ok) { answer(OptimizeCards.ACTION_OK) },
             secondary = CardAction(stringResource(R.string.optimize_undo)) { answer(OptimizeCards.ACTION_UNDO) },
@@ -392,13 +474,15 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
             title = stringResource(R.string.optimize_after_no_rule, name),
             accent = OptimizeAccent(Icons.Filled.HourglassTop, PluviaTheme.colors.textMuted),
             body = stringResource(R.string.optimize_no_rule_ask),
-            primary = CardAction(ok) { answer(OptimizeCards.ACTION_OK) },
+            metricsSummary = sessionSummary,
+            primary = CardAction(ok, enabled = !invokingAi) { answer(OptimizeCards.ACTION_OK) },
+            agentAction = byoAgentAction(PostGameAiHandoff.Mode.OPTIMIZE_CONFIG),
             // A phone with no browser or mail app has nothing to open the link with; the card still closes.
-            secondary = CardAction(stringResource(R.string.optimize_tell_us_discord)) {
+            secondary = CardAction(stringResource(R.string.optimize_tell_us_discord), enabled = !invokingAi) {
                 runCatching { uriHandler.openUri(DISCORD_INVITE_URL) }
                 answer(OptimizeCards.ACTION_OK)
             },
-            tertiary = CardAction(stringResource(R.string.optimize_email_us)) {
+            tertiary = CardAction(stringResource(R.string.optimize_email_us), enabled = !invokingAi) {
                 // English subject on purpose: it is read by us, and names the game so the report can be found.
                 val subject = Uri.encode("Optimize: no safe change for $name (${request.appId})")
                 runCatching { uriHandler.openUri("mailto:$SUPPORT_EMAIL?subject=$subject") }
@@ -413,23 +497,26 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
                     CardBenefit(stringResource(R.string.optimize_after_cap_held, it), Icons.Filled.GraphicEq, PluviaTheme.colors.accentPurple)
                 }
             }
+            val doneTiles = if (card.before != null) resultTiles(card) else emptyList()
             CardSpec(
                 title = stringResource(R.string.optimize_after_done, name),
                 accent = success,
                 statusPill = stringResource(R.string.optimize_status_done) to PluviaTheme.colors.accentSuccess,
                 showEntitlement = showEntitlement,
                 // A done card after a step compares the two sessions like a helped card; done at the baseline has one.
-                tiles = if (card.before != null) resultTiles(card) else emptyList(),
+                tiles = doneTiles,
+                metricsSummary = sessionSummary.takeIf { doneTiles.isEmpty() },
                 benefits = listOfNotNull(body),
                 primary = if (heatHint) {
-                    CardAction(stringResource(R.string.option_optimize), subtitle = stringResource(chosen.title)) { optimizeChosen() }
+                    CardAction(stringResource(R.string.option_optimize), subtitle = stringResource(chosen.title), enabled = !invokingAi) { optimizeChosen() }
                 } else {
-                    CardAction(ok) { answer(OptimizeCards.ACTION_OK) }
+                    CardAction(ok, enabled = !invokingAi) { answer(OptimizeCards.ACTION_OK) }
                 },
-                secondary = CardAction(stringResource(R.string.optimize_keep_tuning)) {
+                agentAction = if (heatHint) byoAgentAction(PostGameAiHandoff.Mode.OPTIMIZE_CONFIG) else null,
+                secondary = CardAction(stringResource(R.string.optimize_keep_tuning), enabled = !invokingAi) {
                     scope.launch { gate.require(request.appId) { answer(OptimizeCards.WIRE_CONTINUE) } }
                 },
-                tertiary = if (heatHint) CardAction(ok) { answer(OptimizeCards.ACTION_OK) } else null,
+                tertiary = if (heatHint) CardAction(ok, enabled = !invokingAi) { answer(OptimizeCards.ACTION_OK) } else null,
             )
         }
         else -> {
@@ -440,11 +527,13 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
                 // What each plan adds, so Basic's monthly games are never read as every game.
                 body = freeUsed?.let { planText(OptimizeStatus.upsellPlanLine(it)) },
                 accent = OptimizeAccent(Icons.Filled.WorkspacePremium, PluviaTheme.colors.accentPurple),
-                primary = CardAction(stringResource(R.string.optimize_see_membership)) {
+                metricsSummary = sessionSummary,
+                primary = CardAction(stringResource(R.string.optimize_see_membership), enabled = !invokingAi) {
                     answer(OptimizeCards.ACTION_MEMBERSHIP)
                     Membership.plansRequested.value = true
                 },
-                secondary = CardAction(stringResource(R.string.close)) { answer(OptimizeCards.ACTION_DISMISSED) },
+                agentAction = byoAgentAction(PostGameAiHandoff.Mode.OPTIMIZE_CONFIG),
+                secondary = CardAction(stringResource(R.string.close), enabled = !invokingAi) { answer(OptimizeCards.ACTION_DISMISSED) },
                 premiumBorder = true,
             )
         }
@@ -454,7 +543,7 @@ private fun OptimizeCardDialog(request: OptimizeController.CardRequest) {
         spec = spec,
         entitlement = request.entitlement,
         focusKey = request.card,
-        onDismiss = { answer(OptimizeCards.ACTION_DISMISSED) },
+        onDismiss = { if (!invokingAi) answer(OptimizeCards.ACTION_DISMISSED) },
         chooser = if (choosing) {
             {
                 OptimizeChooser(
@@ -550,6 +639,11 @@ private fun OptimizeCardLayout(
                     )
                 }
             }
+        } else if (spec.metricsSummary?.hasAnyStats == true) {
+            PostGameMetricsSection(
+                summary = spec.metricsSummary,
+                modifier = Modifier.padding(top = 14.dp),
+            )
         }
         if (chooser != null) {
             Spacer(modifier = Modifier.height(16.dp))
@@ -568,16 +662,33 @@ private fun OptimizeCardLayout(
         PremiumDialogButton(
             text = spec.primary.text,
             subtitle = spec.primary.subtitle,
+            enabled = spec.primary.enabled,
             onClick = spec.primary.onClick,
             modifier = Modifier.focusRequester(primaryFocus),
         )
+        spec.agentAction?.let {
+            Spacer(modifier = Modifier.height(8.dp))
+            PremiumDialogButton(
+                text = it.text,
+                subtitle = it.subtitle,
+                enabled = it.enabled,
+                onClick = it.onClick,
+                primary = false,
+            )
+        }
         spec.secondary?.let {
             Spacer(modifier = Modifier.height(8.dp))
-            PremiumDialogButton(text = it.text, subtitle = it.subtitle, onClick = it.onClick, primary = false)
+            PremiumDialogButton(
+                text = it.text,
+                subtitle = it.subtitle,
+                enabled = it.enabled,
+                onClick = it.onClick,
+                primary = false,
+            )
         }
         spec.tertiary?.let {
             Spacer(modifier = Modifier.height(4.dp))
-            PremiumTextButton(text = it.text, onClick = it.onClick)
+            PremiumTextButton(text = it.text, enabled = it.enabled, onClick = it.onClick)
         }
     }
 

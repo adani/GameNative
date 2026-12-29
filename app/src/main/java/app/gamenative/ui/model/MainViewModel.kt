@@ -656,6 +656,7 @@ class MainViewModel @Inject constructor(
     }
 
     fun launchAppWithArgs(context: Context, appId: String, execArgs: String?) {
+        app.gamenative.utils.SessionReport.clearLastExit(appId)
         gameSessionStartTime = System.currentTimeMillis()
         gameWindowSeen = false
         gamePlayedThisSession = true
@@ -833,8 +834,9 @@ class MainViewModel @Inject constructor(
 
                 // After app closes, check if we need to show the feedback dialog
                 // Show feedback if: first time running this game OR config was changed
-                val sessionLengthMs = if (gameSessionStartTime > 0) {
-                    System.currentTimeMillis() - gameSessionStartTime
+                val sessionStartMs = gameSessionStartTime
+                val sessionLengthMs = if (sessionStartMs > 0) {
+                    System.currentTimeMillis() - sessionStartMs
                 } else {
                     0L
                 }
@@ -868,7 +870,7 @@ class MainViewModel @Inject constructor(
                     }
                 }
 
-                val failureTrigger = aiDebugTrigger(context, appId, sessionLengthMs)
+                val failureTrigger = aiDebugTrigger(context, appId, sessionLengthMs, sessionStartMs)
                 if (failureTrigger != null) {
                     if (FirstGameFollowUp.onSessionEnded(context, appId, good = false, trigger = failureTrigger)) return@launch
                     if (offerAiDebugRun(context, appId, failureTrigger)) return@launch
@@ -923,12 +925,15 @@ class MainViewModel @Inject constructor(
     }
 
     /** Why the session that just ended counts as failed, or null when it does not. */
-    private suspend fun aiDebugTrigger(context: Context, appId: String, sessionLengthMs: Long): String? {
-        val trigger = when {
-            !gameWindowSeen -> "no_window"
-            sessionLengthMs in 1 until SHORT_SESSION_MS -> "short_session"
-            else -> return null
-        }
+    private suspend fun aiDebugTrigger(context: Context, appId: String, sessionLengthMs: Long, sessionStartMs: Long): String? {
+        val latestMetrics = app.gamenative.utils.SessionReport.latestExitSnapshotJson(appId, sessionStartMs)
+            ?.let(app.gamenative.optimize.Metrics::fromRun)
+        val trigger = app.gamenative.optimize.PostGameMetricsSummary.detectCrashTrigger(
+            metrics = latestMetrics,
+            windowSeen = gameWindowSeen,
+            sessionLengthMs = sessionLengthMs,
+            shortSessionMs = SHORT_SESSION_MS,
+        ) ?: return null
         // html5 never maps an X window, so without this the "no_window" offer would fire after every
         // html5 session.
         if (withContext(Dispatchers.IO) { app.gamenative.html5.host.Html5Routing.isHtml5App(context, appId) }) return null

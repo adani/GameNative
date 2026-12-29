@@ -23,9 +23,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -39,6 +44,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.gamenative.R
+import app.gamenative.display.FoldableDisplay
+import app.gamenative.display.UnfoldedScreenSizeSelection
 import app.gamenative.ui.component.NoExtractOutlinedTextField
 import app.gamenative.ui.component.focusRing
 import app.gamenative.ui.component.settings.SettingsListDropdown
@@ -74,6 +81,10 @@ fun GeneralTabContent(
     // granted. The grant state is checked fresh at toggle time rather than cached, so a
     // permission revoked in system settings is picked up correctly.
     val context = LocalContext.current
+    LaunchedEffect(context) {
+        FoldableDisplay.refreshHardwareDetection(context)
+    }
+    val isFoldableDevice by FoldableDisplay.isFoldableFlow.collectAsState()
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -345,7 +356,13 @@ fun GeneralTabContent(
         CompositionLocalProvider(LocalSettingsGroupEnabled provides wineOnlyEnabled) {
         SettingsListDropdown(
             colors = settingsTileColors(),
-            title = { Text(text = stringResource(R.string.screen_size)) },
+            title = {
+                Text(
+                    text = stringResource(
+                        if (isFoldableDevice) R.string.screen_size_folded else R.string.screen_size,
+                    ),
+                )
+            },
             value = state.screenSizeIndex.value,
             items = state.screenSizes,
             onItemSelected = {
@@ -357,6 +374,16 @@ fun GeneralTabContent(
                 }
             },
         )
+        if (isFoldableDevice) {
+            UnfoldedScreenSizeSetting(
+                config = config,
+                screenSizes = state.screenSizes,
+                nonzeroResolutionError = nonzeroResolutionError,
+                onUnfoldedScreenSizeChange = { value ->
+                    state.config.value = state.config.value.copy(unfoldedScreenSize = value)
+                },
+            )
+        }
         SettingsSwitch(
             colors = settingsTileColorsAlt(),
             title = { Text(text = stringResource(R.string.portrait_mode)) },
@@ -578,6 +605,139 @@ fun GeneralTabContent(
             },
         )
     }
+}
+
+@Composable
+private fun UnfoldedScreenSizeSetting(
+    config: ContainerData,
+    screenSizes: List<String>,
+    nonzeroResolutionError: String,
+    onUnfoldedScreenSizeChange: (String) -> Unit,
+) {
+    val sameAsFoldedLabel = stringResource(R.string.screen_size_same_as_folded)
+    val customLabel = screenSizes.firstOrNull().orEmpty()
+    val customFormat = stringResource(R.string.screen_size_custom_value)
+    val menuState = remember(
+        config.unfoldedScreenSize,
+        config.screenSize,
+        screenSizes,
+        sameAsFoldedLabel,
+        customLabel,
+        customFormat,
+    ) {
+        FoldableDisplay.buildUnfoldedScreenSizeMenuState(
+            unfoldedScreenSize = config.unfoldedScreenSize,
+            foldedScreenSize = config.screenSize,
+            presetEntries = screenSizes,
+            sameAsFoldedLabel = sameAsFoldedLabel,
+            customLabel = customLabel,
+            formatCustomLabel = { label, value -> String.format(Locale.getDefault(), customFormat, label, value) },
+        )
+    }
+
+    var showCustomDialog by remember { mutableStateOf(false) }
+    var customWidth by remember { mutableStateOf(menuState.customWidth) }
+    var customHeight by remember { mutableStateOf(menuState.customHeight) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    if (showCustomDialog) {
+        ThemedAlertDialog(
+            onDismissRequest = { showCustomDialog = false },
+            title = { Text(text = stringResource(R.string.container_config_custom_resolution_title)) },
+            text = {
+                val heightFocusRequester = remember { FocusRequester() }
+                Column {
+                    Row {
+                        NoExtractOutlinedTextField(
+                            modifier = Modifier.width(128.dp),
+                            value = customWidth,
+                            onValueChange = { customWidth = it },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { heightFocusRequester.requestFocus() }),
+                            label = { Text(text = stringResource(R.string.width)) },
+                            singleLine = true,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            text = stringResource(R.string.container_config_custom_resolution_separator),
+                            style = TextStyle(fontSize = 16.sp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        NoExtractOutlinedTextField(
+                            modifier = Modifier.width(128.dp).focusRequester(heightFocusRequester),
+                            value = customHeight,
+                            onValueChange = { customHeight = it },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = { Text(text = stringResource(R.string.height)) },
+                            singleLine = true,
+                        )
+                    }
+                    if (validationError != null) {
+                        Text(
+                            text = validationError!!,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            style = TextStyle(fontSize = 16.sp),
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                val okInteraction = remember { MutableInteractionSource() }
+                TextButton(
+                    interactionSource = okInteraction,
+                    modifier = Modifier.focusRing(okInteraction, ButtonDefaults.textShape, width = 2.dp),
+                    onClick = {
+                        val widthInt = customWidth.toIntOrNull() ?: 0
+                        val heightInt = customHeight.toIntOrNull() ?: 0
+                        if (widthInt <= 0 || heightInt <= 0) {
+                            validationError = nonzeroResolutionError
+                        } else {
+                            validationError = null
+                            onUnfoldedScreenSizeChange("${widthInt}x$heightInt")
+                            showCustomDialog = false
+                        }
+                    },
+                ) {
+                    Text(text = stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                val cancelInteraction = remember { MutableInteractionSource() }
+                TextButton(
+                    onClick = { showCustomDialog = false },
+                    interactionSource = cancelInteraction,
+                    modifier = Modifier.focusRing(cancelInteraction, ButtonDefaults.textShape, width = 2.dp),
+                ) {
+                    Text(text = stringResource(R.string.cancel))
+                }
+            },
+            containerColor = PluviaTheme.dialogContainerColor,
+            titleContentColor = PluviaTheme.dialogTitleColor,
+            textContentColor = PluviaTheme.dialogTextColor,
+        )
+    }
+
+    SettingsListDropdown(
+        colors = settingsTileColors(),
+        title = { Text(text = stringResource(R.string.screen_size_unfolded)) },
+        value = menuState.selectedIndex,
+        items = menuState.items,
+        onItemSelected = { idx ->
+            when (val selection = FoldableDisplay.resolveUnfoldedScreenSizeSelection(idx, screenSizes)) {
+                UnfoldedScreenSizeSelection.SameAsFolded -> onUnfoldedScreenSizeChange("")
+                UnfoldedScreenSizeSelection.Custom -> {
+                    customWidth = menuState.customWidth
+                    customHeight = menuState.customHeight
+                    validationError = null
+                    showCustomDialog = true
+                }
+                is UnfoldedScreenSizeSelection.Preset -> onUnfoldedScreenSizeChange(selection.screenSize)
+                null -> Unit
+            }
+        },
+    )
 }
 
 private fun displayHasCutout(view: View): Boolean {

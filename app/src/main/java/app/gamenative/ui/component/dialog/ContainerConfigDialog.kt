@@ -351,6 +351,7 @@ private fun visibleContainerVariants(all: List<String>, html5: Html5DialogOption
 private fun ContainerData.withTabFields(other: ContainerData, tab: Int): ContainerData = when (tab) {
     0 -> copy(
         screenSize = other.screenSize,
+        unfoldedScreenSize = other.unfoldedScreenSize,
         execArgs = other.execArgs,
         executablePath = other.executablePath,
         containerVariant = other.containerVariant,

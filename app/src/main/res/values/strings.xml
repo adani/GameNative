@@ -949,6 +949,10 @@
     <string name="exec_arguments_example">Example: -dx11</string>
     <string name="language">Language</string>
     <string name="screen_size">Screen Size</string>
+    <string name="screen_size_folded">Screen Size (Folded)</string>
+    <string name="screen_size_unfolded">Screen Size (Unfolded)</string>
+    <string name="screen_size_same_as_folded">Same as Folded</string>
+    <string name="screen_size_custom_value">%1$s (%2$s)</string>
     <string name="width">Width</string>
     <string name="height">Height</string>
     <string name="audio_driver">Audio Driver</string>

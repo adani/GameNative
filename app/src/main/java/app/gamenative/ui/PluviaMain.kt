@@ -493,6 +493,30 @@ fun PluviaMain(
     var debugReportState by rememberSaveable(stateSaver = DebugReportDialogState.Saver) {
         mutableStateOf(DebugReportDialogState(false))
     }
+    val dismissDebugReport: () -> Unit = {
+        val current = debugReportState
+        debugReportState = current.copy(visible = false)
+        SupportSession.clearRun(current.appId)
+        if (current.reportDir.isNotEmpty()) {
+            SupportRunFollowUp.endReview(current.appId, skipReportDir = current.reportDir)
+        } else if (current.preparing) {
+            scope.launch {
+                val pending = viewModel.pendingDebugReport(current.appId)
+                val dir = runCatching {
+                    pending?.await() ?: withContext(Dispatchers.IO) { DebugReportUtils.newestReport(context, current.appId) }
+                }.getOrNull()
+                if (debugReportState.visible && debugReportState.appId == current.appId) {
+                    dir?.let { SupportRunFollowUp.skipReport(it.absolutePath) }
+                } else {
+                    SupportRunFollowUp.endReview(current.appId, skipReportDir = dir?.absolutePath)
+                }
+            }
+        } else {
+            SupportRunFollowUp.endReview(current.appId)
+        }
+        scope.markAppliedReported(context, current)
+        SteamService.keepAlive = false
+    }
     var membershipPlansVisible by rememberSaveable { mutableStateOf(false) }
     var membershipSignInVisible by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { Membership.refresh() }
@@ -808,9 +832,7 @@ fun PluviaMain(
                 MainViewModel.MainUiEvent.OnBackPressed -> {
                     if (debugReportState.visible) {
                         if (debugReportState.phase != DebugReportDialogState.PHASE_SENDING) {
-                            debugReportState = debugReportState.copy(visible = false)
-                            SteamService.keepAlive = false
-                            scope.markAppliedReported(context, debugReportState)
+                            dismissDebugReport()
                         }
                     } else if (SteamService.keepAlive){
                         gameBackAction?.invoke() ?: run { navController.popBackStack() }
@@ -931,24 +953,21 @@ fun PluviaMain(
                 }
 
                 is MainViewModel.MainUiEvent.ShowDebugReportDialog -> {
-                    val runConversationId = SupportSession.conversationForRun(event.appId)
-                    if (runConversationId != null) {
-                        SupportRunFollowUp.start(context, event.appId, runConversationId, viewModel.pendingDebugReport(event.appId))
-                        SupportSession.pendingConversationId.value = runConversationId
-                    } else {
-                        debugReportState = DebugReportDialogState(
-                            visible = true,
-                            appId = event.appId,
-                            gameName = withContext(Dispatchers.IO) { ContainerUtils.resolveGameName(event.appId) },
-                            deviceName = HardwareUtils.getMachineName(),
-                            issueText = withContext(Dispatchers.IO) { SupportAppliedRun.pending(context, event.appId)?.issueText }.orEmpty(),
-                            preparing = true,
-                        )
-                        trackAiDebug(
-                            "ai_debug_report_shown",
-                            mapOf("server_configured" to AiServerConfig.isConfigured()),
-                        )
-                    }
+                    val runConversationId = SupportSession.conversationForRun(event.appId).orEmpty()
+                    SupportRunFollowUp.beginReview(event.appId)
+                    debugReportState = DebugReportDialogState(
+                        visible = true,
+                        appId = event.appId,
+                        conversationId = runConversationId,
+                        gameName = withContext(Dispatchers.IO) { ContainerUtils.resolveGameName(event.appId) },
+                        deviceName = HardwareUtils.getMachineName(),
+                        issueText = withContext(Dispatchers.IO) { SupportAppliedRun.pending(context, event.appId)?.issueText }.orEmpty(),
+                        preparing = true,
+                    )
+                    trackAiDebug(
+                        "ai_debug_report_shown",
+                        mapOf("server_configured" to AiServerConfig.isConfigured()),
+                    )
                 }
 
                 is MainViewModel.MainUiEvent.UbisoftExit -> {
@@ -1850,6 +1869,7 @@ fun PluviaMain(
                                 val header = DebugReportUtils.readHeader(dir)
                                 SupportAppliedRun.recordReportedRun(context, current.appId, header)
                             }
+                            SupportRunFollowUp.endReview(current.appId, skipReportDir = current.reportDir)
                             debugReportState = debugReportState.copy(visible = false)
                             SteamService.keepAlive = false
                             SupportSession.pendingConversationId.value = outcome.conversationId
@@ -1892,25 +1912,33 @@ fun PluviaMain(
                 },
             )
 
-            LaunchedEffect(debugReportState.preparing, debugReportState.appId) {
+            LaunchedEffect(debugReportState.preparing, debugReportState.appId, debugReportState.reportDir) {
                 if (!debugReportState.preparing) return@LaunchedEffect
                 val appId = debugReportState.appId
-                val pending = viewModel.pendingDebugReport(appId)
-                val dir = if (pending != null) {
-                    pending.await()
+                val existingDir = debugReportState.reportDir.takeIf { it.isNotEmpty() }
+                val dir = if (existingDir != null) {
+                    withContext(Dispatchers.IO) { File(existingDir).takeIf { it.isDirectory } }
                 } else {
-                    withContext(Dispatchers.IO) { DebugReportUtils.newestReport(context, appId) }
+                    val pending = viewModel.pendingDebugReport(appId)
+                    if (pending != null) {
+                        pending.await()
+                    } else {
+                        withContext(Dispatchers.IO) { DebugReportUtils.newestReport(context, appId) }
+                    }
                 }
                 val header = dir?.let { withContext(Dispatchers.IO) { DebugReportUtils.readHeader(it) } }
                 val attachedParts = dir?.let { withContext(Dispatchers.IO) { DebugReportUtils.attachmentsIn(it).partNames() } }.orEmpty()
-                if (debugReportState.appId != appId) return@LaunchedEffect
+                val resolvedGameName = header?.optString("gameName").takeUnless { it.isNullOrEmpty() }
+                    ?: debugReportState.gameName.takeIf { it.isNotBlank() }
+                    ?: withContext(Dispatchers.IO) { ContainerUtils.resolveGameName(appId) }
+                if (debugReportState.appId != appId || !debugReportState.visible) return@LaunchedEffect
                 debugReportState = if (dir == null) {
                     debugReportState.copy(preparing = false, phase = DebugReportDialogState.PHASE_NO_LOG)
                 } else {
                     debugReportState.copy(
                         preparing = false,
                         reportDir = dir.absolutePath,
-                        gameName = header?.optString("gameName").takeUnless { it.isNullOrEmpty() } ?: debugReportState.gameName,
+                        gameName = resolvedGameName,
                         deviceName = header?.optString("deviceName").takeUnless { it.isNullOrEmpty() } ?: debugReportState.deviceName,
                         attachedParts = attachedParts,
                     )
@@ -1938,11 +1966,7 @@ fun PluviaMain(
                     pendingSubmitAfterConfig = true
                     aiServerConfigVisible = true
                 },
-                onDismiss = {
-                    debugReportState = debugReportState.copy(visible = false)
-                    scope.markAppliedReported(context, debugReportState)
-                    SteamService.keepAlive = false
-                },
+                onDismiss = dismissDebugReport,
             )
 
             AiServerConfigDialog(
@@ -2407,6 +2431,17 @@ fun PluviaMain(
                         onBack = { navController.navigateUp() },
                         onStartDebugRun = { appId ->
                             startDebugRun(context, viewModel, appId, viewModel.isOffline.value, setMessageDialogState)
+                        },
+                        onReviewDebugReport = { appId, conversationId, reportDir ->
+                            SupportRunFollowUp.beginReview(appId)
+                            debugReportState = DebugReportDialogState(
+                                visible = true,
+                                appId = appId,
+                                conversationId = conversationId,
+                                reportDir = reportDir,
+                                deviceName = HardwareUtils.getMachineName(),
+                                preparing = true,
+                            )
                         },
                     )
                 }

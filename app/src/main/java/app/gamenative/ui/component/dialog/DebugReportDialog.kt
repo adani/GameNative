@@ -60,6 +60,7 @@ import app.gamenative.ui.component.NoExtractOutlinedTextField
 import app.gamenative.ui.component.RingButton
 import app.gamenative.ui.component.RingTextButton
 import app.gamenative.ui.component.dialog.state.DebugReportDialogState
+import app.gamenative.ui.component.dialog.state.DebugReportOutcome
 import app.gamenative.ui.theme.PluviaTheme
 import app.gamenative.ui.theme.ThemedDialogSurface
 import app.gamenative.utils.DebugRunParams
@@ -169,10 +170,11 @@ fun DebugReportDialog(
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    val titleRes = if (state.isFollowUp) R.string.support_run_check_title else R.string.debug_report_title
                     when (state.phase) {
                         DebugReportDialogState.PHASE_SENDING -> {
                             Text(
-                                text = stringResource(R.string.debug_report_title),
+                                text = stringResource(titleRes),
                                 style = MaterialTheme.typography.headlineSmall,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(bottom = 16.dp),
@@ -198,7 +200,7 @@ fun DebugReportDialog(
 
                         DebugReportDialogState.PHASE_NO_LOG -> {
                             Text(
-                                text = stringResource(R.string.debug_report_title),
+                                text = stringResource(titleRes),
                                 style = MaterialTheme.typography.headlineSmall,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(bottom = 16.dp),
@@ -251,7 +253,7 @@ fun DebugReportDialog(
                                 horizontalArrangement = Arrangement.End,
                             ) {
                                 RingTextButton(onClick = onDismiss) {
-                                    Text(stringResource(R.string.close))
+                                    Text(stringResource(R.string.debug_report_dont_send))
                                 }
                                 RingButton(
                                     onClick = onSend,
@@ -282,7 +284,7 @@ fun DebugReportDialog(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
-                                    text = stringResource(R.string.debug_report_title),
+                                    text = stringResource(titleRes),
                                     style = MaterialTheme.typography.headlineSmall,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(bottom = 16.dp),
@@ -347,57 +349,23 @@ fun DebugReportDialog(
                                     }
                                 }
 
+                                Text(
+                                    text = stringResource(R.string.debug_report_experience_prompt),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PluviaTheme.colors.textMuted,
+                                    modifier = Modifier
+                                        .align(Alignment.Start)
+                                        .padding(bottom = 12.dp),
+                                )
+
                                 val chipColors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = PluviaTheme.colors.accentPurple.copy(alpha = 0.22f),
                                     selectedLabelColor = MaterialTheme.colorScheme.onSurface,
                                 )
 
-                                Text(
-                                    text = stringResource(R.string.debug_report_intent_label),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = PluviaTheme.colors.textMuted,
-                                    modifier = Modifier
-                                        .align(Alignment.Start)
-                                        .padding(bottom = 4.dp),
-                                )
-                                FlowRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    INTENT_LABELS.forEach { (intentValue, labelRes) ->
-                                        FilterChip(
-                                            selected = state.intent == intentValue,
-                                            onClick = {
-                                                val next = when (intentValue) {
-                                                    AiAgentModels.INTENT_FIX -> state.copy(
-                                                        intent = AiAgentModels.INTENT_FIX,
-                                                        goals = listOf("stability"),
-                                                    )
-                                                    AiAgentModels.INTENT_OPTIMIZE -> state.copy(
-                                                        intent = AiAgentModels.INTENT_OPTIMIZE,
-                                                        goals = listOf("performance"),
-                                                        symptoms = emptyList(),
-                                                    )
-                                                    else -> state.copy(
-                                                        intent = AiAgentModels.INTENT_DIAGNOSE,
-                                                        goals = emptyList(),
-                                                        symptoms = emptyList(),
-                                                    )
-                                                }
-                                                onStateChange(next)
-                                            },
-                                            label = { Text(stringResource(labelRes)) },
-                                            colors = chipColors,
-                                        )
-                                    }
-                                }
-
-                                if (state.intent == AiAgentModels.INTENT_FIX) {
+                                if (state.isFollowUp) {
                                     Text(
-                                        text = stringResource(R.string.debug_report_symptoms_label),
+                                        text = stringResource(R.string.debug_report_outcome_label),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = PluviaTheme.colors.textMuted,
                                         modifier = Modifier
@@ -408,25 +376,28 @@ fun DebugReportDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(bottom = 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        FIX_SYMPTOM_ORDER.forEach { symptom ->
-                                            val selected = symptom in state.symptoms
+                                        listOf(
+                                            DebugReportOutcome.WORKED to R.string.support_outcome_worked,
+                                            DebugReportOutcome.BROKEN to R.string.support_outcome_broken,
+                                        ).forEach { (option, labelRes) ->
+                                            val selected = state.outcome == option
                                             FilterChip(
                                                 selected = selected,
                                                 onClick = {
-                                                    val updated = if (selected) state.symptoms - symptom else state.symptoms + symptom
-                                                    onStateChange(state.copy(symptoms = updated))
+                                                    val nextOutcome = if (selected) DebugReportOutcome.NONE else option
+                                                    onStateChange(state.copy(outcome = nextOutcome))
                                                 },
-                                                label = { Text(stringResource(symptomLabelRes(symptom))) },
+                                                label = { Text(stringResource(labelRes)) },
                                                 colors = chipColors,
                                             )
                                         }
                                     }
-                                } else if (state.intent == AiAgentModels.INTENT_OPTIMIZE) {
+                                } else {
                                     Text(
-                                        text = stringResource(R.string.debug_report_goals_label),
+                                        text = stringResource(R.string.debug_report_intent_label),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = PluviaTheme.colors.textMuted,
                                         modifier = Modifier
@@ -437,20 +408,94 @@ fun DebugReportDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(bottom = 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        OPTIMIZE_GOALS.forEach { goal ->
-                                            val selected = goal in state.goals
+                                        INTENT_LABELS.forEach { (intentValue, labelRes) ->
                                             FilterChip(
-                                                selected = selected,
+                                                selected = state.intent == intentValue,
                                                 onClick = {
-                                                    val updated = if (selected) state.goals - goal else state.goals + goal
-                                                    onStateChange(state.copy(goals = updated))
+                                                    val next = when (intentValue) {
+                                                        AiAgentModels.INTENT_FIX -> state.copy(
+                                                            intent = AiAgentModels.INTENT_FIX,
+                                                            goals = listOf("stability"),
+                                                        )
+                                                        AiAgentModels.INTENT_OPTIMIZE -> state.copy(
+                                                            intent = AiAgentModels.INTENT_OPTIMIZE,
+                                                            goals = listOf("performance"),
+                                                            symptoms = emptyList(),
+                                                        )
+                                                        else -> state.copy(
+                                                            intent = AiAgentModels.INTENT_DIAGNOSE,
+                                                            goals = emptyList(),
+                                                            symptoms = emptyList(),
+                                                        )
+                                                    }
+                                                    onStateChange(next)
                                                 },
-                                                label = { Text(stringResource(goalLabelRes(goal))) },
+                                                label = { Text(stringResource(labelRes)) },
                                                 colors = chipColors,
                                             )
+                                        }
+                                    }
+
+                                    if (state.intent == AiAgentModels.INTENT_FIX) {
+                                        Text(
+                                            text = stringResource(R.string.debug_report_symptoms_label),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = PluviaTheme.colors.textMuted,
+                                            modifier = Modifier
+                                                .align(Alignment.Start)
+                                                .padding(bottom = 4.dp),
+                                        )
+                                        FlowRow(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            FIX_SYMPTOM_ORDER.forEach { symptom ->
+                                                val selected = symptom in state.symptoms
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        val updated = if (selected) state.symptoms - symptom else state.symptoms + symptom
+                                                        onStateChange(state.copy(symptoms = updated))
+                                                    },
+                                                    label = { Text(stringResource(symptomLabelRes(symptom))) },
+                                                    colors = chipColors,
+                                                )
+                                            }
+                                        }
+                                    } else if (state.intent == AiAgentModels.INTENT_OPTIMIZE) {
+                                        Text(
+                                            text = stringResource(R.string.debug_report_goals_label),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = PluviaTheme.colors.textMuted,
+                                            modifier = Modifier
+                                                .align(Alignment.Start)
+                                                .padding(bottom = 4.dp),
+                                        )
+                                        FlowRow(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            OPTIMIZE_GOALS.forEach { goal ->
+                                                val selected = goal in state.goals
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        val updated = if (selected) state.goals - goal else state.goals + goal
+                                                        onStateChange(state.copy(goals = updated))
+                                                    },
+                                                    label = { Text(stringResource(goalLabelRes(goal))) },
+                                                    colors = chipColors,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -505,7 +550,7 @@ fun DebugReportDialog(
                                 NoExtractOutlinedTextField(
                                     value = state.issueText,
                                     onValueChange = { onStateChange(state.copy(issueText = it)) },
-                                    label = { Text(stringResource(R.string.debug_report_what_went_wrong)) },
+                                    label = { Text(stringResource(R.string.debug_report_describe_issue)) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 100.dp)
@@ -518,7 +563,7 @@ fun DebugReportDialog(
 
                                 if (padKeyboardOpen) {
                                     ScOnScreenKeyboardDialog(
-                                        label = stringResource(R.string.debug_report_what_went_wrong),
+                                        label = stringResource(R.string.debug_report_describe_issue),
                                         initial = state.issueText,
                                         onCancel = {
                                             padKeyboardOpen = false
@@ -548,7 +593,7 @@ fun DebugReportDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 RingTextButton(onClick = onDismiss) {
-                                    Text(stringResource(R.string.cancel))
+                                    Text(stringResource(R.string.debug_report_dont_send))
                                 }
                                 RingButton(
                                     onClick = if (serverLabel != null) onSend else onConfigureServer,

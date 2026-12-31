@@ -553,14 +553,6 @@ class SupportViewModel @Inject constructor(
         list = list.copy(conversations = list.conversations.map { if (it.id == conversation.id) conversation else it })
     }
 
-    fun ingest(conversationId: String, posted: SupportApi.Posted) {
-        if (chat.conversationId != conversationId) return
-        viewModelScope.launch {
-            loadLocalChat(conversationId)
-            posted.conversation?.let { if (it.awaitingReply) onFollowUpPosted(it) }
-        }
-    }
-
     private fun onFollowUpPosted(conversation: SupportApi.Conversation) {
         SupportReportSubmitter.watchForReply(appContext, conversation, conversation.id, conversation.game)
     }

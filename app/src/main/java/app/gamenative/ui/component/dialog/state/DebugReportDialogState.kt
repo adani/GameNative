@@ -3,6 +3,12 @@ package app.gamenative.ui.component.dialog.state
 import androidx.compose.runtime.saveable.mapSaver
 import app.gamenative.api.AiAgentModels
 
+enum class DebugReportOutcome {
+    NONE,
+    WORKED,
+    BROKEN,
+}
+
 data class DebugReportDialogState(
     val visible: Boolean,
     val appId: String = "",
@@ -17,7 +23,12 @@ data class DebugReportDialogState(
     val goals: List<String> = listOf("stability"),
     val symptoms: List<String> = emptyList(),
     val attachedParts: List<String> = emptyList(),
+    val conversationId: String = "",
+    val outcome: DebugReportOutcome = DebugReportOutcome.NONE,
 ) {
+    val isFollowUp: Boolean
+        get() = conversationId.isNotEmpty()
+
     companion object {
         const val PHASE_COMPOSE = "compose"
         const val PHASE_SENDING = "sending"
@@ -41,6 +52,8 @@ data class DebugReportDialogState(
                     "goals" to ArrayList(state.goals),
                     "symptoms" to ArrayList(state.symptoms),
                     "attachedParts" to ArrayList(state.attachedParts),
+                    "conversationId" to state.conversationId,
+                    "outcome" to state.outcome.name,
                 )
             },
             restore = { savedMap ->
@@ -58,6 +71,10 @@ data class DebugReportDialogState(
                     goals = (savedMap["goals"] as? List<*>)?.filterIsInstance<String>() ?: listOf("stability"),
                     symptoms = (savedMap["symptoms"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
                     attachedParts = (savedMap["attachedParts"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    conversationId = savedMap["conversationId"] as? String ?: "",
+                    outcome = (savedMap["outcome"] as? String)
+                        ?.let { name -> DebugReportOutcome.entries.firstOrNull { it.name == name } }
+                        ?: DebugReportOutcome.NONE,
                 )
             },
         )

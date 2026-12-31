@@ -104,6 +104,7 @@ import kotlinx.coroutines.delay
 fun SupportScreen(
     onBack: () -> Unit,
     onStartDebugRun: (String) -> Unit,
+    onReviewDebugReport: (String, String, String) -> Unit = { _, _, _ -> },
     viewModel: SupportViewModel = hiltViewModel(),
 ) {
     val pending by SupportSession.pendingConversationId
@@ -220,6 +221,7 @@ fun SupportScreen(
                         onOpenServerConfig = { showServerConfig = true },
                         lastFocus = defaultFocus,
                         backFocus = backFocus,
+                        onReviewDebugReport = onReviewDebugReport,
                     )
                     !isConfigured && viewModel.list.loaded && viewModel.list.conversations.isEmpty() -> SupportSetupNeeded(
                         onBack = onBack,

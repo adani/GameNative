@@ -2635,6 +2635,10 @@
     <string name="debug_report_summary">%1$s · %2$s</string>
     <string name="debug_report_preparing">Preparing your log…</string>
     <string name="debug_report_what_went_wrong">What went wrong?</string>
+    <string name="debug_report_dont_send">Don\'t send</string>
+    <string name="debug_report_describe_issue">Describe the issue you\'re having</string>
+    <string name="debug_report_experience_prompt">Describe your experience before sending to the AI agent, or choose Don\'t send to keep the logs on this device.</string>
+    <string name="debug_report_outcome_label">How did the run go? (optional)</string>
     <string name="debug_report_send">Send</string>
     <string name="debug_report_share_instead">Share instead</string>
     <string name="debug_report_connect_hint">Connect your Discord account so our AI can reply to you in a support thread.</string>

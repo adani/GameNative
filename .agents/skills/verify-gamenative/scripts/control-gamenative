@@ -319,12 +319,13 @@ cmd_doctor() {
 
 cmd_build() {
     local variant="$DEFAULT_VARIANT"
-    local use_mirror=0
+    local no_daemon=0
     local extra_args=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --variant) variant="$2"; shift 2 ;;
-            --google-maven-mirror) use_mirror=1; shift ;;
+            --google-maven-mirror) shift ;; # Google Maven Central mirror is configured by default in settings.gradle.kts
+            --no-daemon) no_daemon=1; shift ;;
             --) shift; extra_args+=("$@"); break ;;
             *) extra_args+=("$1"); shift ;;
         esac
@@ -349,26 +350,25 @@ cmd_build() {
         echo "Scaffolded temporary verification $REPO_ROOT/local.properties (will be removed on cleanup)"
     fi
 
-    local init_args=()
-    if [ "$use_mirror" -eq 1 ]; then
-        cat <<'EOF' >"$STATE_DIR/maven-mirror.init.gradle"
-beforeSettings { settings ->
-    [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
-        repos.all { repo ->
-            if (repo instanceof MavenArtifactRepository) {
-                def url = repo.url.toString()
-                if (url.startsWith("https://repo.maven.apache.org/maven2") || url.startsWith("https://repo1.maven.org/maven2")) {
-                    repo.url = settings.uri("https://maven-central.storage-download.googleapis.com/maven2")
-                }
-            }
-        }
-    }
-    settings.pluginManagement.repositories.maven {
-        url = settings.uri("https://maven-central.storage-download.googleapis.com/maven2")
-    }
-}
-EOF
-        init_args+=(--init-script "$STATE_DIR/maven-mirror.init.gradle")
+    local daemon_args=()
+    if [ "$no_daemon" -eq 1 ]; then
+        daemon_args+=(--no-daemon)
+    fi
+
+    local has_kotlin_heap=0
+    for arg in "${extra_args[@]}"; do
+        case "$arg" in
+            *kotlin.daemon.jvmargs*) has_kotlin_heap=1 ;;
+        esac
+    done
+    local heap_args=()
+    if [ "$has_kotlin_heap" -eq 0 ]; then
+        local java_ver mem_kb
+        java_ver="$(java -version 2>&1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
+        mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+        if [ -n "$java_ver" ] && [ "$java_ver" -ge 21 ] 2>/dev/null && [ "$mem_kb" -ge 12000000 ] 2>/dev/null; then
+            heap_args+=(-Dkotlin.daemon.jvmargs=-Xmx6g -Pkotlin.daemon.jvmargs=-Xmx6g)
+        fi
     fi
 
     local task apk
@@ -376,7 +376,7 @@ EOF
     apk="$(apk_path_for_variant "$variant")"
 
     echo "Building $task..."
-    (cd "$REPO_ROOT" && ./gradlew "$task" --no-daemon "${init_args[@]}" "${extra_args[@]}")
+    (cd "$REPO_ROOT" && ./gradlew "$task" "${daemon_args[@]}" "${heap_args[@]}" "${extra_args[@]}")
     [ -f "$apk" ] || die "build succeeded but APK not found at $apk"
     echo "Built APK: $apk"
     local aapt2=""

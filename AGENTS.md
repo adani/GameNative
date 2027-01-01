@@ -42,6 +42,24 @@ The `legacy` flavor is the primary Android build target for this fork.
 - Edit `modern`, `legacyXr`, or `modernXr` only when a change to shared code (`app/src/main/`, `:ubuntufs`, `:iq80-leveldb`, `:snappy-java`, or shared Gradle or test configuration) breaks compilation or a shared contract in those flavors. Keep those fixes minimal.
 - Keep the `modern`, `legacyXr`, and `modernXr` flavor definitions and source sets in place unless asked to remove them, so upstream merges stay manageable.
 
+## Cold Gradle builds and Maven mirror
+
+A single cold `./gradlew :app:testLegacyDebugUnitTest` or `:app:assembleLegacyDebug` command exceeds the 10-minute background command timeout on fresh cloud VMs (wrapper, dependencies, NDK/CMake, KSP, Kotlin compile, native C++, and 5,700+ unit tests).
+
+On a cold VM, run `./tools/gradle-legacy.sh` in separate bounded shell calls so each step stays under 10 minutes and leaves the Gradle daemon and build cache warm for the next step:
+
+1. `./tools/gradle-legacy.sh prepare` (submodules, `local.properties`, deps, KSP)
+2. `./tools/gradle-legacy.sh compile` (app and unit test Kotlin/Java classes)
+3. `./tools/gradle-legacy.sh test` (unit tests; forwards flags such as `--tests ...`)
+4. `./tools/gradle-legacy.sh native` (CMake/NDK `libsnappyjava.so`, before APK assembly)
+5. `./tools/gradle-legacy.sh apk` (`:app:assembleLegacyDebug` plus `aapt2 dump badging`)
+
+| Rule | Enforced by |
+| --- | --- |
+| Prefer Google's Maven Central mirror over `mavenCentral()` to avoid HTTP 429 | `settings.gradle.kts`, `GradleBuildResilienceTest` |
+| Point Robolectric `android-all` downloads at Google's Maven Central mirror | `app/build.gradle.kts` (`testOptions.unitTests.all`), `GradleBuildResilienceTest` |
+| Split cold legacy builds into bounded stages with Java 21 heap tuning | `tools/gradle-legacy.sh`, `GradleBuildResilienceTest` |
+
 ## Repository workflow
 
 `adani` is the sole maintainer of this fork.

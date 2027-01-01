@@ -244,6 +244,18 @@ android {
                 it.maxParallelForks = 2
                 it.maxHeapSize = "3g"
                 it.testLogging { events("started", "failed") }
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    providers.systemProperty("robolectric.dependency.repo.url")
+                        .orElse("https://maven-central.storage-download.googleapis.com/maven2")
+                        .get(),
+                )
+                it.systemProperty(
+                    "robolectric.dependency.repo.id",
+                    providers.systemProperty("robolectric.dependency.repo.id")
+                        .orElse("google-maven-central")
+                        .get(),
+                )
                 // downloads and installs every manifest.json entry; run with -PmanifestTests
                 if (!project.hasProperty("manifestTests")) {
                     it.exclude("**/ManifestIdCorrelationTest*")

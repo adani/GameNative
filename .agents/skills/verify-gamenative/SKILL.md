@@ -26,8 +26,8 @@ Use the helper script `.agents/skills/verify-gamenative/scripts/control-gamenati
    .agents/skills/verify-gamenative/scripts/control-gamenative build
    ```
    - `secrets-gradle-plugin` requires a root `local.properties` file. If `local.properties` does not exist, `control-gamenative build` creates a minimal verification-scaffolding `local.properties` (`sdk.dir`, dummy `POSTHOG_API_KEY`, `POSTHOG_HOST`), records a marker in `/tmp/gamenative-verify-$GAMENATIVE_VERIFY_RUN_ID/`, and `cleanup` deletes it.
-   - If `repo.maven.apache.org` rate-limits (HTTP 429) from a cloud VM, pass `--google-maven-mirror` to `build` to use a temporary Gradle init script pointing Maven Central at `https://maven-central.storage-download.googleapis.com/maven2` without modifying tracked build files.
-   - On Java 21 hosts where Kotlin 2.1.21's default `kotlin.daemon.jvmargs=-Xmx4g` hits GC thrashing during `:app:compileLegacyDebugKotlin`, pass `-- -Dkotlin.daemon.jvmargs=-Xmx6g -Pkotlin.daemon.jvmargs=-Xmx6g` (CI uses Java 17).
+   - Google's Maven Central mirror (`https://maven-central.storage-download.googleapis.com/maven2`) is configured ahead of `mavenCentral()` in `settings.gradle.kts` and defaulted for Robolectric in `app/build.gradle.kts`. `--google-maven-mirror` remains accepted as a no-op.
+   - On a cold cloud VM with a 10-minute command timeout, warm the build in separate bounded calls via `./tools/gradle-legacy.sh prepare`, `compile`, `native`, and `apk` before running `control-gamenative launch`. Both `tools/gradle-legacy.sh` and `control-gamenative build` automatically raise `kotlin.daemon.jvmargs=-Xmx6g` on Java 21+ hosts with at least 12 GB RAM.
    - Output APK path is `app/build/outputs/apk/legacy/debug/app-legacy-debug.apk` by default.
 4. Install, clear app data, grant `POST_NOTIFICATIONS` on API 33+, launch, and wait for the Compose UI to become interactive:
    ```bash

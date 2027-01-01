@@ -3,7 +3,6 @@ package app.gamenative.ui.screen.settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -20,7 +19,6 @@ import androidx.compose.ui.res.stringResource
 import app.gamenative.PrefManager
 import app.gamenative.R
 import app.gamenative.api.AiServerConfig
-import app.gamenative.api.ApiResult
 import app.gamenative.ui.component.settings.SettingsMenuLink
 import app.gamenative.ui.component.settings.SettingsSwitch
 import app.gamenative.ui.screen.support.LocalSupportRepository
@@ -36,10 +34,9 @@ fun SettingsGroupAiServer() {
     val scope = rememberCoroutineScope()
     val configuredUrl by PrefManager.aiServerBaseUrlState
     val apiKeyPresent by PrefManager.aiServerApiKeyPresent
-    val useMock by PrefManager.aiUseBuiltInMockState
+    val devOptionsAllowed = AiServerConfig.devOptionsAllowed()
     var showConfigDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
-    var testing by remember { mutableStateOf(false) }
 
     AiServerConfigDialog(
         visible = showConfigDialog,
@@ -104,43 +101,16 @@ fun SettingsGroupAiServer() {
             onClick = { showConfigDialog = true },
         )
 
-        SettingsSwitch(
-            colors = settingsTileColorsAlt(),
-            state = useMock,
-            title = { Text(stringResource(R.string.settings_ai_server_mock_title)) },
-            subtitle = { Text(stringResource(R.string.settings_ai_server_mock_subtitle)) },
-            onCheckedChange = { PrefManager.aiUseBuiltInMock = it },
-        )
-
-        SettingsMenuLink(
-            colors = settingsTileColors(),
-            enabled = !testing,
-            title = { Text(stringResource(R.string.settings_ai_server_test_title)) },
-            subtitle = { Text(stringResource(R.string.settings_ai_server_test_subtitle)) },
-            icon = { Icon(Icons.Default.NetworkCheck, contentDescription = null) },
-            onClick = {
-                testing = true
-                scope.launch {
-                    val result = LocalSupportRepository.testConnection()
-                    testing = false
-                    val message = when (result) {
-                        is ApiResult.Success -> context.getString(
-                            R.string.settings_ai_server_test_ok,
-                            result.data.agent ?: result.data.service ?: "OK",
-                        )
-                        is ApiResult.HttpError -> context.getString(
-                            R.string.settings_ai_server_test_failed,
-                            "HTTP ${result.code} ${result.message}".trim(),
-                        )
-                        is ApiResult.NetworkError -> context.getString(
-                            R.string.settings_ai_server_test_failed,
-                            result.exception.message ?: result.exception.javaClass.simpleName,
-                        )
-                    }
-                    SnackbarManager.show(message)
-                }
-            },
-        )
+        if (devOptionsAllowed) {
+            val useMock by PrefManager.aiUseBuiltInMockState
+            SettingsSwitch(
+                colors = settingsTileColorsAlt(),
+                state = useMock,
+                title = { Text(stringResource(R.string.settings_ai_server_mock_title)) },
+                subtitle = { Text(stringResource(R.string.settings_ai_server_mock_subtitle)) },
+                onCheckedChange = { PrefManager.aiUseBuiltInMock = it },
+            )
+        }
 
         SettingsMenuLink(
             colors = settingsTileColors(),

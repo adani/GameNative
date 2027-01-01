@@ -230,7 +230,7 @@ object LocalSupportRepository {
     ): ApiResult<AiAgentModels.HealthResponse> {
         val transport = when {
             transportOverride != null -> transportOverride!!
-            useBuiltInMock == true -> mockTransport
+            useBuiltInMock == true && AiServerConfig.devOptionsAllowed() -> mockTransport
             useBuiltInMock == false -> httpTransport
             else -> activeTransport()
         }

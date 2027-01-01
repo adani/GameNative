@@ -56,6 +56,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.gamenative.R
 import app.gamenative.api.AiAgentModels
+import app.gamenative.api.AiServerConfig
 import app.gamenative.ui.component.NoExtractOutlinedTextField
 import app.gamenative.ui.component.RingButton
 import app.gamenative.ui.component.RingTextButton
@@ -313,7 +314,13 @@ fun DebugReportDialog(
                                     )
                                 } else {
                                     Text(
-                                        text = stringResource(R.string.debug_report_server_not_configured),
+                                        text = stringResource(
+                                            if (AiServerConfig.devOptionsAllowed()) {
+                                                R.string.debug_report_server_not_configured
+                                            } else {
+                                                R.string.debug_report_server_not_configured_release
+                                            },
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = PluviaTheme.colors.accentWarning,
                                         modifier = Modifier

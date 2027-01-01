@@ -22,11 +22,17 @@ object AiServerConfig {
     internal var testUseMockOverride: Boolean? = null
 
     @VisibleForTesting
+    internal var testDevOptionsAllowedOverride: Boolean? = null
+
+    @VisibleForTesting
     internal fun resetTestOverrides() {
         testBaseUrlOverride = null
         testApiKeyOverride = null
         testUseMockOverride = null
+        testDevOptionsAllowedOverride = null
     }
+
+    fun devOptionsAllowed(): Boolean = testDevOptionsAllowedOverride ?: BuildConfig.DEBUG
 
     fun normalizeBaseUrl(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
@@ -56,6 +62,7 @@ object AiServerConfig {
     }
 
     fun useBuiltInMock(): Boolean {
+        if (!devOptionsAllowed()) return false
         testUseMockOverride?.let { return it }
         return runCatching { PrefManager.aiUseBuiltInMock }.getOrDefault(false)
     }

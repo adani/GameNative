@@ -84,6 +84,24 @@ class HttpAiAgentTransportTest {
     }
 
     @Test
+    fun healthWithEmptyApiKeyOverrideOmitsStoredBearerHeader() = runBlocking {
+        AiServerConfig.testApiKeyOverride = "stored-secret"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"service":"mock","version":"1.0"}"""),
+        )
+        val result = transport.health(
+            baseUrlOverride = server.url("").toString().trimEnd('/'),
+            apiKeyOverride = "",
+        )
+        assertTrue(result is ApiResult.Success)
+        val recorded = server.takeRequest()
+        assertEquals("/v1/health", recorded.path)
+        assertNull(recorded.getHeader("Authorization"))
+    }
+
+    @Test
     fun multipartAsyncHandoffAndPollingResolveSuggestionAndAttachmentAndNeedsCpuRun() = runBlocking {
         val logFile = File.createTempFile("gn-log-", ".gz").apply {
             writeBytes(byteArrayOf(0x1f, 0x8b.toByte(), 0x08))

@@ -361,7 +361,11 @@ internal fun problemText(problem: SupportViewModel.Problem): String =
             SupportViewModel.Problem.NO_LOGS -> R.string.support_problem_no_logs
             SupportViewModel.Problem.LOCKED -> R.string.support_problem_locked
             SupportViewModel.Problem.ALREADY_ANSWERED -> R.string.support_problem_already_answered
-            SupportViewModel.Problem.NOT_CONFIGURED -> R.string.support_problem_not_configured
+            SupportViewModel.Problem.NOT_CONFIGURED -> if (AiServerConfig.devOptionsAllowed()) {
+                R.string.support_problem_not_configured
+            } else {
+                R.string.support_problem_not_configured_release
+            }
         },
     )
 
@@ -453,26 +457,29 @@ private fun SupportSetupNeeded(
     backFocus: FocusRequester,
 ) {
     LaunchedEffect(Unit) { primaryFocus.requestFocusAfterLayout() }
+    val devOptionsAllowed = AiServerConfig.devOptionsAllowed()
 
     SupportHeader(title = stringResource(R.string.support_title), subtitle = null, onBack = onBack, backFocus = backFocus)
     CenteredMessage(
         icon = Icons.Filled.SmartToy,
         title = stringResource(R.string.support_setup_title),
-        body = stringResource(R.string.support_setup_body),
+        body = stringResource(if (devOptionsAllowed) R.string.support_setup_body else R.string.support_setup_body_release),
     ) {
         FocusableButton(
             text = stringResource(R.string.support_setup_configure),
             onClick = onConfigure,
             modifier = Modifier.focusRequester(primaryFocus),
         )
-        Spacer(modifier = Modifier.height(12.dp))
-        val mockInteraction = remember { MutableInteractionSource() }
-        TextButton(
-            onClick = onUseMock,
-            interactionSource = mockInteraction,
-            modifier = Modifier.focusRing(mockInteraction, RoundedCornerShape(12.dp), width = 2.dp),
-        ) {
-            Text(text = stringResource(R.string.support_setup_use_mock), textAlign = TextAlign.Center)
+        if (devOptionsAllowed) {
+            Spacer(modifier = Modifier.height(12.dp))
+            val mockInteraction = remember { MutableInteractionSource() }
+            TextButton(
+                onClick = onUseMock,
+                interactionSource = mockInteraction,
+                modifier = Modifier.focusRing(mockInteraction, RoundedCornerShape(12.dp), width = 2.dp),
+            ) {
+                Text(text = stringResource(R.string.support_setup_use_mock), textAlign = TextAlign.Center)
+            }
         }
     }
 }

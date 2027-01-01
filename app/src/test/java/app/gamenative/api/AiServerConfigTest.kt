@@ -124,4 +124,16 @@ class AiServerConfigTest {
         assertTrue(AiServerConfig.isConfigured())
         assertEquals("10.0.2.2:8787", AiServerConfig.displayLabel())
     }
+
+    @Test
+    fun releaseDisablesBuiltInMockEvenWhenMockOverrideIsTrue() {
+        AiServerConfig.testDevOptionsAllowedOverride = false
+        AiServerConfig.testUseMockOverride = true
+        AiServerConfig.testBaseUrlOverride = ""
+
+        assertFalse(AiServerConfig.devOptionsAllowed())
+        assertFalse(AiServerConfig.useBuiltInMock())
+        assertFalse(AiServerConfig.isConfigured())
+        assertNull(AiServerConfig.displayLabel())
+    }
 }

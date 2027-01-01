@@ -96,6 +96,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.gamenative.R
+import app.gamenative.api.AiServerConfig
 import app.gamenative.api.SupportApi
 import app.gamenative.ui.component.NoExtractOutlinedTextField
 import app.gamenative.ui.component.ThemedOutlinedButton
@@ -385,7 +386,13 @@ internal fun ColumnScope.SupportChat(
                             }
                             SupportApi.FixRequestResult.InProgress -> fixRequestError = context.getString(R.string.support_fix_request_in_progress)
                             is SupportApi.FixRequestResult.Failed -> fixRequestError = if (result.reason == SupportApi.REASON_NOT_CONFIGURED) {
-                                context.getString(R.string.support_problem_not_configured)
+                                context.getString(
+                                    if (AiServerConfig.devOptionsAllowed()) {
+                                        R.string.support_problem_not_configured
+                                    } else {
+                                        R.string.support_problem_not_configured_release
+                                    },
+                                )
                             } else {
                                 fixFailedText
                             }

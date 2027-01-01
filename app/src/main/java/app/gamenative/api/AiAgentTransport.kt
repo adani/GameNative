@@ -99,7 +99,11 @@ class HttpAiAgentTransport(
         apiKeyOverride: String? = null,
     ): Request.Builder {
         header(SupportApi.FEATURES_HEADER, SupportApi.FEATURES)
-        val key = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() } ?: AiServerConfig.apiKeyOrNull()
+        val key = if (apiKeyOverride != null) {
+            apiKeyOverride.trim().takeIf { it.isNotEmpty() }
+        } else {
+            AiServerConfig.apiKeyOrNull()
+        }
         if (key != null && AiServerConfig.isSameOrigin(resolvedUrl, baseUrl)) {
             header("Authorization", "Bearer $key")
         }

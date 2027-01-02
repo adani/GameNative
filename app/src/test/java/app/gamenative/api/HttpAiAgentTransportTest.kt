@@ -287,7 +287,7 @@ class HttpAiAgentTransportTest {
     }
 
     @Test
-    fun multipartUploadSendsAllEightDiagnosticPartsAndMatchesReportAttached() = runBlocking {
+    fun multipartUploadSendsAllDiagnosticPartsIncludingGameFilesAndMatchesReportAttached() = runBlocking {
         val tempFiles = AiAgentModels.DiagnosticAttachmentKind.entries.associateWith { kind ->
             File.createTempFile("gn-${kind.partName}-", ".tmp").apply {
                 writeText("data-${kind.partName}")
@@ -306,12 +306,164 @@ class HttpAiAgentTransportTest {
         assertTrue(result is ApiResult.Success)
         val recorded = server.takeRequest()
         val rawBody = recorded.body.readUtf8()
+        assertTrue(AiAgentModels.DiagnosticAttachmentKind.GAME_FILES in AiAgentModels.DiagnosticAttachmentKind.entries)
         AiAgentModels.DiagnosticAttachmentKind.entries.forEach { kind ->
             assertTrue("missing part ${kind.partName}", rawBody.contains("name=\"${kind.partName}\""))
             assertTrue("missing filename ${kind.filename}", rawBody.contains("filename=\"${kind.filename}\""))
         }
         val expectedAttached = AiAgentModels.DiagnosticAttachmentKind.entries.joinToString(",") { "\"${it.partName}\"" }
         assertTrue("expected attached=[$expectedAttached] in $rawBody", rawBody.contains("\"attached\":[$expectedAttached]"))
+    }
+
+    @Test
+    fun gameInfoExtensionFieldsSerializeExactWireKeysAndOmitEmptyObjects() {
+        val richGame = AiAgentModels.GameInfo(
+            appId = "STEAM_1245620",
+            name = "ELDEN RING",
+            store = "steam",
+            storeAppId = "1245620",
+            version = "1.16.0",
+            buildId = "14820311",
+            branch = "public",
+            language = "english",
+            executable = "Game/eldenring.exe",
+            launchArgs = "-fullscreen",
+            installSize = 68000000000L,
+            installDir = "ELDEN RING",
+            developers = listOf("FromSoftware, Inc."),
+            publishers = listOf("Bandai Namco Entertainment"),
+            releaseDate = "2022-02-25",
+            osList = listOf("windows"),
+            exeArch = "x64",
+            controllerSupport = "full",
+            launchOptions = listOf(
+                AiAgentModels.GameLaunchOption(
+                    id = "0",
+                    description = "Play ELDEN RING",
+                    executable = "Game/start_protected_game.exe",
+                    arguments = "-eac-launcher",
+                    workingDir = "Game",
+                    type = "default",
+                    osList = "windows",
+                    osArch = "64",
+                ),
+                AiAgentModels.GameLaunchOption(executable = " "),
+            ),
+            depots = listOf(
+                AiAgentModels.GameDepotInfo(
+                    depotId = "1245621",
+                    manifestGid = "123456789",
+                    size = 50000000000L,
+                    download = 30000000000L,
+                    osList = "windows",
+                    osArch = "64",
+                    language = "english",
+                    dlcAppId = "2778580",
+                    depotFromApp = "1245620",
+                    sharedInstall = true,
+                    installed = true,
+                ),
+            ),
+            installScripts = listOf("installscript.vdf"),
+            prerequisites = listOf("VC++ 2022"),
+            cloudSaves = AiAgentModels.GameCloudSaveInfo(
+                savePaths = listOf(
+                    AiAgentModels.GameSavePath(
+                        root = "WinAppDataRoaming",
+                        path = "EldenRing",
+                        pattern = "*.sl2",
+                        osList = "windows",
+                        recursive = true,
+                    ),
+                ),
+            ),
+            drmHints = listOf("third_party_cd_key"),
+            detectedTech = AiAgentModels.ClientDetectedTech(
+                engines = listOf("Engine.Custom"),
+                antiCheats = listOf("AntiCheat.EasyAntiCheat"),
+                sdks = listOf("SDK.Steamworks"),
+                launchers = listOf("Launcher.EAC"),
+                emulators = listOf("Emulator.None"),
+                bitness = 64,
+            ),
+        )
+
+        val json = richGame.toJson()
+        assertEquals("ELDEN RING", json.getString("install_dir"))
+        assertEquals("FromSoftware, Inc.", json.getJSONArray("developers").getString(0))
+        assertEquals("Bandai Namco Entertainment", json.getJSONArray("publishers").getString(0))
+        assertEquals("2022-02-25", json.getString("release_date"))
+        assertEquals("windows", json.getJSONArray("os_list").getString(0))
+        assertEquals("x64", json.getString("exe_arch"))
+        assertEquals("full", json.getString("controller_support"))
+
+        val launches = json.getJSONArray("launch_options")
+        assertEquals(1, launches.length())
+        val launch0 = launches.getJSONObject(0)
+        assertEquals("0", launch0.getString("id"))
+        assertEquals("Play ELDEN RING", launch0.getString("description"))
+        assertEquals("Game/start_protected_game.exe", launch0.getString("executable"))
+        assertEquals("-eac-launcher", launch0.getString("arguments"))
+        assertEquals("Game", launch0.getString("working_dir"))
+        assertEquals("default", launch0.getString("type"))
+        assertEquals("windows", launch0.getString("os_list"))
+        assertEquals("64", launch0.getString("os_arch"))
+
+        val depot0 = json.getJSONArray("depots").getJSONObject(0)
+        assertEquals("1245621", depot0.getString("depot_id"))
+        assertEquals("123456789", depot0.getString("manifest_gid"))
+        assertEquals(50000000000L, depot0.getLong("size"))
+        assertEquals(30000000000L, depot0.getLong("download"))
+        assertEquals("windows", depot0.getString("os_list"))
+        assertEquals("64", depot0.getString("os_arch"))
+        assertEquals("english", depot0.getString("language"))
+        assertEquals("2778580", depot0.getString("dlc_app_id"))
+        assertEquals("1245620", depot0.getString("depot_from_app"))
+        assertTrue(depot0.getBoolean("shared_install"))
+        assertTrue(depot0.getBoolean("installed"))
+
+        assertEquals("installscript.vdf", json.getJSONArray("install_scripts").getString(0))
+        assertEquals("VC++ 2022", json.getJSONArray("prerequisites").getString(0))
+        val save0 = json.getJSONObject("cloud_saves").getJSONArray("save_paths").getJSONObject(0)
+        assertEquals("WinAppDataRoaming", save0.getString("root"))
+        assertEquals("EldenRing", save0.getString("path"))
+        assertEquals("*.sl2", save0.getString("pattern"))
+        assertEquals("windows", save0.getString("os_list"))
+        assertTrue(save0.getBoolean("recursive"))
+
+        assertEquals("third_party_cd_key", json.getJSONArray("drm_hints").getString(0))
+        val tech = json.getJSONObject("detected_tech")
+        assertEquals("Engine.Custom", tech.getJSONArray("engines").getString(0))
+        assertEquals("AntiCheat.EasyAntiCheat", tech.getJSONArray("anti_cheats").getString(0))
+        assertEquals("SDK.Steamworks", tech.getJSONArray("sdks").getString(0))
+        assertEquals("Launcher.EAC", tech.getJSONArray("launchers").getString(0))
+        assertEquals("Emulator.None", tech.getJSONArray("emulators").getString(0))
+        assertEquals(64, tech.getInt("bitness"))
+
+        val emptyExt = AiAgentModels.GameInfo(
+            name = "Minimal",
+            developers = listOf("  "),
+            cloudSaves = AiAgentModels.GameCloudSaveInfo(listOf(AiAgentModels.GameSavePath())),
+            detectedTech = AiAgentModels.ClientDetectedTech(engines = listOf(" "), bitness = 0),
+        ).toJson()
+        for (key in listOf(
+            "install_dir",
+            "developers",
+            "publishers",
+            "release_date",
+            "os_list",
+            "exe_arch",
+            "controller_support",
+            "launch_options",
+            "depots",
+            "install_scripts",
+            "prerequisites",
+            "cloud_saves",
+            "drm_hints",
+            "detected_tech",
+        )) {
+            assertFalse("expected $key to be omitted", emptyExt.has(key))
+        }
     }
 
     @Test

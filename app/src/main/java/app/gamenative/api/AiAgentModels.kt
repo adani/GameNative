@@ -64,6 +64,7 @@ object AiAgentModels {
         CONTAINER_LOG("container_log", "container_log.gz", "application/gzip"),
         GAME_LOG("game_log", "game_log.gz", "application/gzip"),
         DXVK_LOG("dxvk_log", "dxvk_log.gz", "application/gzip"),
+        GAME_FILES("game_files", "game_files.json.gz", "application/gzip"),
     }
 
     data class DiagnosticAttachments(
@@ -188,6 +189,124 @@ object AiAgentModels {
         }
     }
 
+    private fun JSONObject.putNonBlankStrings(key: String, values: List<String>) {
+        val clean = values.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        if (clean.isNotEmpty()) put(key, JSONArray(clean))
+    }
+
+    data class GameLaunchOption(
+        val id: String? = null,
+        val description: String? = null,
+        val executable: String,
+        val arguments: String? = null,
+        val workingDir: String? = null,
+        val type: String? = null,
+        val osList: String? = null,
+        val osArch: String? = null,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            if (!id.isNullOrBlank()) put("id", id)
+            if (!description.isNullOrBlank()) put("description", description)
+            put("executable", executable)
+            if (!arguments.isNullOrBlank()) put("arguments", arguments)
+            if (!workingDir.isNullOrBlank()) put("working_dir", workingDir)
+            if (!type.isNullOrBlank()) put("type", type)
+            if (!osList.isNullOrBlank()) put("os_list", osList)
+            if (!osArch.isNullOrBlank()) put("os_arch", osArch)
+        }
+    }
+
+    data class GameDepotInfo(
+        val depotId: String,
+        val manifestGid: String? = null,
+        val size: Long? = null,
+        val download: Long? = null,
+        val osList: String? = null,
+        val osArch: String? = null,
+        val language: String? = null,
+        val dlcAppId: String? = null,
+        val depotFromApp: String? = null,
+        val sharedInstall: Boolean? = null,
+        val installed: Boolean? = null,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("depot_id", depotId)
+            if (!manifestGid.isNullOrBlank()) put("manifest_gid", manifestGid)
+            if (size != null && size >= 0L) put("size", size)
+            if (download != null && download >= 0L) put("download", download)
+            if (!osList.isNullOrBlank()) put("os_list", osList)
+            if (!osArch.isNullOrBlank()) put("os_arch", osArch)
+            if (!language.isNullOrBlank()) put("language", language)
+            if (!dlcAppId.isNullOrBlank()) put("dlc_app_id", dlcAppId)
+            if (!depotFromApp.isNullOrBlank()) put("depot_from_app", depotFromApp)
+            if (sharedInstall != null) put("shared_install", sharedInstall)
+            if (installed != null) put("installed", installed)
+        }
+    }
+
+    data class GameSavePath(
+        val root: String? = null,
+        val path: String? = null,
+        val pattern: String? = null,
+        val osList: String? = null,
+        val recursive: Boolean? = null,
+    ) {
+        val isEmpty: Boolean
+            get() = root.isNullOrBlank() &&
+                path.isNullOrBlank() &&
+                pattern.isNullOrBlank() &&
+                osList.isNullOrBlank() &&
+                recursive == null
+
+        fun toJson(): JSONObject = JSONObject().apply {
+            if (!root.isNullOrBlank()) put("root", root)
+            if (!path.isNullOrBlank()) put("path", path)
+            if (!pattern.isNullOrBlank()) put("pattern", pattern)
+            if (!osList.isNullOrBlank()) put("os_list", osList)
+            if (recursive != null) put("recursive", recursive)
+        }
+    }
+
+    data class GameCloudSaveInfo(
+        val savePaths: List<GameSavePath> = emptyList(),
+    ) {
+        val isEmpty: Boolean
+            get() = savePaths.none { !it.isEmpty }
+
+        fun toJson(): JSONObject = JSONObject().apply {
+            val nonEmpty = savePaths.filterNot { it.isEmpty }
+            if (nonEmpty.isNotEmpty()) {
+                put("save_paths", JSONArray().apply { nonEmpty.forEach { put(it.toJson()) } })
+            }
+        }
+    }
+
+    data class ClientDetectedTech(
+        val engines: List<String> = emptyList(),
+        val antiCheats: List<String> = emptyList(),
+        val sdks: List<String> = emptyList(),
+        val launchers: List<String> = emptyList(),
+        val emulators: List<String> = emptyList(),
+        val bitness: Int? = null,
+    ) {
+        val isEmpty: Boolean
+            get() = engines.none { it.isNotBlank() } &&
+                antiCheats.none { it.isNotBlank() } &&
+                sdks.none { it.isNotBlank() } &&
+                launchers.none { it.isNotBlank() } &&
+                emulators.none { it.isNotBlank() } &&
+                (bitness == null || bitness <= 0)
+
+        fun toJson(): JSONObject = JSONObject().apply {
+            putNonBlankStrings("engines", engines)
+            putNonBlankStrings("anti_cheats", antiCheats)
+            putNonBlankStrings("sdks", sdks)
+            putNonBlankStrings("launchers", launchers)
+            putNonBlankStrings("emulators", emulators)
+            if (bitness != null && bitness > 0) put("bitness", bitness)
+        }
+    }
+
     data class GameInfo(
         val appId: String? = null,
         val name: String,
@@ -201,6 +320,20 @@ object AiAgentModels {
         val launchArgs: String? = null,
         val installSize: Long? = null,
         val dlc: List<DlcItem> = emptyList(),
+        val installDir: String? = null,
+        val developers: List<String> = emptyList(),
+        val publishers: List<String> = emptyList(),
+        val releaseDate: String? = null,
+        val osList: List<String> = emptyList(),
+        val exeArch: String? = null,
+        val controllerSupport: String? = null,
+        val launchOptions: List<GameLaunchOption> = emptyList(),
+        val depots: List<GameDepotInfo> = emptyList(),
+        val installScripts: List<String> = emptyList(),
+        val prerequisites: List<String> = emptyList(),
+        val cloudSaves: GameCloudSaveInfo? = null,
+        val drmHints: List<String> = emptyList(),
+        val detectedTech: ClientDetectedTech? = null,
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             if (!appId.isNullOrBlank()) put("app_id", appId)
@@ -215,6 +348,30 @@ object AiAgentModels {
             if (!launchArgs.isNullOrBlank()) put("launch_args", launchArgs)
             if (installSize != null && installSize > 0L) put("install_size", installSize)
             if (dlc.isNotEmpty()) put("dlc", JSONArray().apply { dlc.forEach { put(it.toJson()) } })
+            if (!installDir.isNullOrBlank()) put("install_dir", installDir)
+            putNonBlankStrings("developers", developers)
+            putNonBlankStrings("publishers", publishers)
+            if (!releaseDate.isNullOrBlank()) put("release_date", releaseDate)
+            putNonBlankStrings("os_list", osList)
+            if (!exeArch.isNullOrBlank()) put("exe_arch", exeArch)
+            if (!controllerSupport.isNullOrBlank()) put("controller_support", controllerSupport)
+            val validLaunches = launchOptions.filter { it.executable.isNotBlank() }
+            if (validLaunches.isNotEmpty()) {
+                put("launch_options", JSONArray().apply { validLaunches.forEach { put(it.toJson()) } })
+            }
+            val validDepots = depots.filter { it.depotId.isNotBlank() }
+            if (validDepots.isNotEmpty()) {
+                put("depots", JSONArray().apply { validDepots.forEach { put(it.toJson()) } })
+            }
+            putNonBlankStrings("install_scripts", installScripts)
+            putNonBlankStrings("prerequisites", prerequisites)
+            if (cloudSaves != null && !cloudSaves.isEmpty) {
+                put("cloud_saves", cloudSaves.toJson())
+            }
+            putNonBlankStrings("drm_hints", drmHints)
+            if (detectedTech != null && !detectedTech.isEmpty) {
+                put("detected_tech", detectedTech.toJson())
+            }
         }
     }
 

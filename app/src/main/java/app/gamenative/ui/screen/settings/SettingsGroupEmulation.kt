@@ -5,6 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -17,19 +18,27 @@ import app.gamenative.ui.component.dialog.Box64PresetsDialog
 import app.gamenative.ui.component.dialog.ContainerConfigDialog
 import app.gamenative.ui.component.dialog.FEXCorePresetsDialog
 import app.gamenative.ui.component.dialog.OrientationDialog
+import app.gamenative.ui.component.dialog.RestoreDefaultsConfirmDialog
 import app.gamenative.ui.theme.PluviaTheme
 import app.gamenative.ui.theme.settingsTileColors
 import app.gamenative.ui.theme.settingsTileColorsAlt
+import app.gamenative.ui.util.SnackbarManager
 import app.gamenative.utils.ContainerUtils
 import com.alorma.compose.settings.ui.SettingsGroup
 import app.gamenative.ui.component.settings.SettingsMenuLink
 import app.gamenative.ui.component.settings.SettingsSwitch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsGroupEmulation() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     SettingsGroup(
     ) {
         var showConfigDialog by rememberSaveable { mutableStateOf(false) }
+        var showRestoreDefaultsConfirm by rememberSaveable { mutableStateOf(false) }
         var showOrientationDialog by rememberSaveable { mutableStateOf(false) }
         var showBox64PresetsDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -38,15 +47,36 @@ fun SettingsGroupEmulation() {
             onDismiss = { showOrientationDialog = false },
         )
 
-        ContainerConfigDialog(
-            visible = showConfigDialog,
-            title = stringResource(R.string.settings_emulation_default_config_dialog_title),
-            default = true,
-            initialConfig = ContainerUtils.getDefaultContainerData(),
-            onDismissRequest = { showConfigDialog = false },
-            onSave = {
-                showConfigDialog = false
-                ContainerUtils.setDefaultContainerData(it)
+        if (showConfigDialog) {
+            ContainerConfigDialog(
+                visible = true,
+                title = stringResource(R.string.settings_emulation_default_config_dialog_title),
+                default = true,
+                initialConfig = ContainerUtils.getDefaultContainerData(),
+                onDismissRequest = { showConfigDialog = false },
+                onSave = { updated ->
+                    showConfigDialog = false
+                    scope.launch(Dispatchers.IO) {
+                        ContainerUtils.setDefaultContainerData(updated)
+                    }
+                },
+                onRestoreDefaults = {
+                    ContainerUtils.restoreDefaultContainerData(context)
+                },
+            )
+        }
+
+        RestoreDefaultsConfirmDialog(
+            visible = showRestoreDefaultsConfirm,
+            onDismiss = { showRestoreDefaultsConfirm = false },
+            onConfirm = {
+                showRestoreDefaultsConfirm = false
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        ContainerUtils.restoreDefaultContainerData(context)
+                    }
+                    SnackbarManager.show(context.getString(R.string.settings_emulation_restore_default_config_success))
+                }
             },
         )
 
@@ -90,6 +120,13 @@ fun SettingsGroupEmulation() {
             title = { Text(text = stringResource(R.string.settings_emulation_default_config_title)) },
             subtitle = { Text(text = stringResource(R.string.settings_emulation_default_config_subtitle)) },
             onClick = { showConfigDialog = true },
+        )
+
+        SettingsMenuLink(
+            colors = settingsTileColors(),
+            title = { Text(text = stringResource(R.string.settings_emulation_restore_default_config_title)) },
+            subtitle = { Text(text = stringResource(R.string.settings_emulation_restore_default_config_subtitle)) },
+            onClick = { showRestoreDefaultsConfirm = true },
         )
         var autoApplyKnownConfig by rememberSaveable { mutableStateOf(PrefManager.autoApplyKnownConfig) }
         SettingsSwitch(

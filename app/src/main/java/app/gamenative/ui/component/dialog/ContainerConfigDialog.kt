@@ -76,6 +76,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -517,6 +518,7 @@ private fun ConfigDialogActions(
     unsaved: Boolean,
     config: ContainerData,
     onSave: (ContainerData) -> Unit,
+    onRestoreDefaultsClick: (() -> Unit)? = null,
     row: Boolean = false,
 ) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
@@ -553,6 +555,24 @@ private fun ConfigDialogActions(
                 Text(text = stringResource(R.string.cancel), style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
         }
+        val restore: (@Composable (Modifier) -> Unit)? = onRestoreDefaultsClick?.let { onClick ->
+            { buttonModifier ->
+                val restoreInteraction = remember { MutableInteractionSource() }
+                TextButton(
+                    onClick = onClick,
+                    interactionSource = restoreInteraction,
+                    shape = shape,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = buttonModifier.focusRing(restoreInteraction, shape, width = 2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.container_config_restore_defaults),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
         if (row) {
             Row(
                 modifier = Modifier
@@ -561,6 +581,7 @@ private fun ConfigDialogActions(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                restore?.invoke(Modifier.weight(1f).height(40.dp))
                 cancel(Modifier.weight(1f).height(40.dp))
                 save(Modifier.weight(1f).height(40.dp))
             }
@@ -569,13 +590,51 @@ private fun ConfigDialogActions(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 4.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 save(Modifier.fillMaxWidth().height(34.dp))
                 cancel(Modifier.fillMaxWidth().height(34.dp))
+                restore?.invoke(Modifier.fillMaxWidth().height(34.dp))
             }
         }
     }
+}
+
+@Composable
+internal fun RestoreDefaultsConfirmDialog(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    if (!visible) return
+    ThemedAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.settings_emulation_restore_default_config_confirm_title)) },
+        text = { Text(text = stringResource(R.string.settings_emulation_restore_default_config_confirm_message)) },
+        confirmButton = {
+            val confirmInteraction = remember { MutableInteractionSource() }
+            TextButton(
+                onClick = onConfirm,
+                interactionSource = confirmInteraction,
+                modifier = Modifier.focusRing(confirmInteraction, ButtonDefaults.textShape, width = 2.dp),
+            ) {
+                Text(text = stringResource(R.string.settings_emulation_restore_default_config_confirm_button))
+            }
+        },
+        dismissButton = {
+            val cancelInteraction = remember { MutableInteractionSource() }
+            TextButton(
+                onClick = onDismiss,
+                interactionSource = cancelInteraction,
+                modifier = Modifier.focusRing(cancelInteraction, ButtonDefaults.textShape, width = 2.dp),
+            ) {
+                Text(text = stringResource(R.string.cancel))
+            }
+        },
+        containerColor = PluviaTheme.dialogContainerColor,
+        titleContentColor = PluviaTheme.dialogTitleColor,
+        textContentColor = PluviaTheme.dialogTextColor,
+    )
 }
 
 @Composable
@@ -694,7 +753,6 @@ private fun Modifier.tabBumpers(selectedTab: MutableIntState): Modifier = onPrev
 // general, graphics, emulation, controller, wine, win components, environment, drives, advanced
 private const val CONFIG_TAB_COUNT = 9
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContainerConfigDialog(
     visible: Boolean = true,
@@ -705,6 +763,68 @@ fun ContainerConfigDialog(
     onSave: (ContainerData) -> Unit,
     // null (e.g. the default-config dialog) = wine only.
     html5: Html5DialogOptions? = null,
+    onRestoreDefaults: (() -> ContainerData)? = null,
+) {
+    if (!visible) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var restoreGeneration by remember { mutableIntStateOf(0) }
+    var baselineConfig by rememberSaveable(stateSaver = ContainerData.Saver) {
+        mutableStateOf(initialConfig)
+    }
+    var showRestoreDefaultsConfirm by remember { mutableStateOf(false) }
+    var restoringDefaults by remember { mutableStateOf(false) }
+
+    RestoreDefaultsConfirmDialog(
+        visible = showRestoreDefaultsConfirm && default && onRestoreDefaults != null,
+        onDismiss = { showRestoreDefaultsConfirm = false },
+        onConfirm = {
+            showRestoreDefaultsConfirm = false
+            if (restoringDefaults) return@RestoreDefaultsConfirmDialog
+            onRestoreDefaults?.let { restore ->
+                restoringDefaults = true
+                scope.launch {
+                    try {
+                        val restored = withContext(Dispatchers.IO) { restore() }
+                        baselineConfig = restored
+                        restoreGeneration += 1
+                        SnackbarManager.show(context.getString(R.string.settings_emulation_restore_default_config_success))
+                    } finally {
+                        restoringDefaults = false
+                    }
+                }
+            }
+        },
+    )
+
+    key(restoreGeneration) {
+        ContainerConfigDialogBody(
+            default = default,
+            title = title,
+            initialConfig = baselineConfig,
+            onDismissRequest = onDismissRequest,
+            onSave = onSave,
+            html5 = html5,
+            onRestoreDefaultsClick = if (default && onRestoreDefaults != null) {
+                { if (!restoringDefaults) showRestoreDefaultsConfirm = true }
+            } else {
+                null
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ContainerConfigDialogBody(
+    visible: Boolean = true,
+    default: Boolean,
+    title: String,
+    initialConfig: ContainerData,
+    onDismissRequest: () -> Unit,
+    onSave: (ContainerData) -> Unit,
+    html5: Html5DialogOptions?,
+    onRestoreDefaultsClick: (() -> Unit)?,
 ) {
     if (visible) {
         val context = LocalContext.current
@@ -1765,6 +1885,7 @@ fun ContainerConfigDialog(
                                             unsaved = anyUnsaved,
                                             config = config,
                                             onSave = onSave,
+                                            onRestoreDefaultsClick = onRestoreDefaultsClick,
                                         )
                                     }
                                 }
@@ -1833,6 +1954,7 @@ fun ContainerConfigDialog(
                                         unsaved = anyUnsaved,
                                         config = config,
                                         onSave = onSave,
+                                        onRestoreDefaultsClick = onRestoreDefaultsClick,
                                         row = true,
                                     )
                                 }

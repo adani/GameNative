@@ -27,6 +27,7 @@ import app.gamenative.sync.FrontendSyncManager
 import app.gamenative.ui.screen.xserver.RadialMenuCoordinator
 import app.gamenative.utils.AppExitRecorder
 import app.gamenative.utils.ContainerMigrator
+import app.gamenative.utils.ContainerUtils
 import app.gamenative.utils.DebugReportUtils
 import app.gamenative.utils.DeviceInfo
 import app.gamenative.utils.IntentLaunchManager
@@ -112,6 +113,10 @@ class PluviaApp : SplitCompatApplication() {
 
         // Init our datastore preferences.
         PrefManager.init(this)
+        if (Build.FINGERPRINT != "robolectric") {
+            runCatching { ContainerUtils.setContainerDefaults(applicationContext) }
+                .onFailure { Timber.w(it, "[PluviaApp]: setContainerDefaults failed") }
+        }
         app.gamenative.ui.screen.support.LocalSupportRepository.init(this)
         app.gamenative.theme.ThemeManager.init(this) { spec -> app.gamenative.ui.theme.preloadThemeFont(spec.fontFile) }
         app.gamenative.theme.sound.SoundPackManager.init(this)

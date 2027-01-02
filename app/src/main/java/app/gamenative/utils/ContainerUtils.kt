@@ -1,10 +1,12 @@
 package app.gamenative.utils
 
 import app.gamenative.service.store.StoreGames
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import app.gamenative.BuildConfig
 import app.gamenative.MainActivity
+import app.gamenative.PluviaApp
 import app.gamenative.PrefManager
 import app.gamenative.data.GameSource
 import app.gamenative.display.GamescopeSettings
@@ -70,71 +72,67 @@ object ContainerUtils {
             WRAPPER_ADRENO_A12,
         )
 
-    fun setContainerDefaults(context: Context) {
-        // Override default driver and DXVK version based on Turnip capability
-        if (GPUInformation.isTurnipCapable(context)) {
-            DefaultVersion.VARIANT = Container.BIONIC
-            DefaultVersion.WINE_VERSION = "proton-12.0-3-arm64ec-12"
-            DefaultVersion.DEFAULT_GRAPHICS_DRIVER = "Wrapper"
-            val systemDriver = GPUInformation.isAdreno710_720_732(context)
-            DefaultVersion.DXVK_BUNDLED = if (GPUInformation.isAdreno6xx(context)) "1.11.1-sarek" else "2.4.1-gplasync"
-            DefaultVersion.DXVK = if (systemDriver) DefaultVersion.DXVK_BUNDLED else DXVK_DEFAULT
-            // The bundled Turnip package has no device-table entries for the
-            // Adreno 710/720/732 family, so use the device's system driver.
-            DefaultVersion.WRAPPER = if (systemDriver) "System" else WRAPPER_TURNIP_CAPABLE
-            DefaultVersion.STEAM_TYPE = Container.STEAM_TYPE_HEADLESS
-            DefaultVersion.ASYNC_CACHE = "1"
-        } else if (GPUInformation.isAdrenoA12(context)) {
-            DefaultVersion.VARIANT = Container.BIONIC
-            DefaultVersion.WINE_VERSION = "proton-12.0-3-arm64ec-12"
-            DefaultVersion.DEFAULT_GRAPHICS_DRIVER = "Wrapper"
-            DefaultVersion.DXVK_BUNDLED = "2.4.1-gplasync"
-            DefaultVersion.DXVK = DXVK_DEFAULT
-            DefaultVersion.WRAPPER = WRAPPER_ADRENO_A12
-            DefaultVersion.STEAM_TYPE = Container.STEAM_TYPE_HEADLESS
-            DefaultVersion.ASYNC_CACHE = "1"
-        } else if (GPUInformation.isAdreno85x(context)) {
-            DefaultVersion.VARIANT = Container.BIONIC
-            DefaultVersion.WINE_VERSION = "proton-12.0-3-arm64ec-12"
-            DefaultVersion.DEFAULT_GRAPHICS_DRIVER = "Wrapper"
-            DefaultVersion.DXVK_BUNDLED = "2.4.1-gplasync"
-            DefaultVersion.DXVK = DXVK_DEFAULT
-            DefaultVersion.WRAPPER = WRAPPER_ADRENO_85X
-            DefaultVersion.STEAM_TYPE = Container.STEAM_TYPE_HEADLESS
-            DefaultVersion.ASYNC_CACHE = "1"
-        } else if (GPUInformation.isAdreno8EliteGen5(context)) {
-            DefaultVersion.VARIANT = Container.BIONIC
-            DefaultVersion.WINE_VERSION = "proton-12.0-3-arm64ec-12"
-            DefaultVersion.DEFAULT_GRAPHICS_DRIVER = "Wrapper"
-            DefaultVersion.DXVK_BUNDLED = "2.4.1-gplasync"
-            DefaultVersion.DXVK = DXVK_DEFAULT
-            DefaultVersion.WRAPPER = WRAPPER_ADRENO_8ELITE_GEN5
-            DefaultVersion.STEAM_TYPE = Container.STEAM_TYPE_HEADLESS
-            DefaultVersion.ASYNC_CACHE = "1"
-        } else if (GPUInformation.isAdreno8Elite(context)) {
-            DefaultVersion.VARIANT = Container.BIONIC
-            DefaultVersion.WINE_VERSION = "proton-12.0-3-arm64ec-12"
-            DefaultVersion.DEFAULT_GRAPHICS_DRIVER = "Wrapper"
-            DefaultVersion.DXVK_BUNDLED = "2.4.1-gplasync"
-            DefaultVersion.DXVK = DXVK_DEFAULT
-            DefaultVersion.WRAPPER = WRAPPER_ADRENO_8ELITE
-            DefaultVersion.STEAM_TYPE = Container.STEAM_TYPE_HEADLESS
-            DefaultVersion.ASYNC_CACHE = "1"
-        } else {
-            DefaultVersion.VARIANT = Container.BIONIC
-            DefaultVersion.WINE_VERSION = "proton-12.0-3-arm64ec-12"
-            // An Adreno that reaches here runs the device's system driver, which DXVK 3 does not support.
-            val systemDriver = GPUInformation.isAdrenoGPU(context)
-            DefaultVersion.DEFAULT_GRAPHICS_DRIVER = if (systemDriver) "Wrapper" else "Wrapper-gamenative"
-            DefaultVersion.DXVK_BUNDLED = "async-1.10.3"
-            DefaultVersion.DXVK = if (systemDriver) DefaultVersion.DXVK_BUNDLED else DXVK_DEFAULT
-            DefaultVersion.STEAM_TYPE = Container.STEAM_TYPE_HEADLESS
-            DefaultVersion.ASYNC_CACHE = if (systemDriver) "0" else "1"
-        }
-        DefaultVersion.DISPLAY_SERVER = Container.defaultDisplayServer(
-            GPUInformation.getRenderer(context).orEmpty().contains("adreno", ignoreCase = true),
-            Build.VERSION.SDK_INT,
+    fun buildDeviceProfile(context: Context): DeviceProfile {
+        val renderer = runCatching { GPUInformation.getRenderer(context).orEmpty() }.getOrDefault("")
+        val isAdrenoHint = runCatching { GPUInformation.isAdrenoGPU(context) }.getOrNull()
+        val totalRamMb = runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(info)
+            info.totalMem / (1024L * 1024L)
+        }.getOrDefault(0L)
+        val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val defaultScreenSize = runCatching { PluviaApp.getDefaultScreenSize() }
+            .getOrDefault(Container.DEFAULT_SCREEN_SIZE_16_9)
+        val isMetaQuest = runCatching { MainActivity.isMetaQuest() }.getOrDefault(false)
+        return DeviceProfile(
+            gpuRenderer = renderer,
+            manufacturer = Build.MANUFACTURER.orEmpty(),
+            sdkInt = Build.VERSION.SDK_INT,
+            totalRamMb = totalRamMb,
+            cpuCount = cpuCount,
+            defaultScreenSize = defaultScreenSize,
+            isXrBuild = BuildConfig.XR_BUILD,
+            isMetaQuest = isMetaQuest,
+            isModernAndroid = BuildConfig.MODERN_ANDROID,
+            isAdrenoGpuHint = isAdrenoHint,
         )
+    }
+
+    internal var deviceProfileProvider: (Context) -> DeviceProfile = ::buildDeviceProfile
+
+    fun setContainerDefaults(context: Context) {
+        val profile = deviceProfileProvider(context)
+        val resolved = ContainerDefaultsResolver.updateActiveProfile(profile)
+        val rule = ContainerDefaultsResolver.ruleFor(resolved.gpuProfile)
+
+        DefaultVersion.VARIANT = rule.containerVariant
+        DefaultVersion.WINE_VERSION = rule.wineVersion
+        DefaultVersion.DEFAULT_GRAPHICS_DRIVER = rule.graphicsDriver
+        DefaultVersion.DXVK_BUNDLED = rule.dxvkBundledVersion
+        DefaultVersion.DXVK = rule.dxvkVersion
+        DefaultVersion.WRAPPER = rule.wrapperVersion
+        DefaultVersion.STEAM_TYPE = rule.steamType
+        DefaultVersion.ASYNC_CACHE = rule.asyncCache
+        DefaultVersion.DISPLAY_SERVER = resolved.containerData.displayServer
+    }
+
+    fun effectiveDefaultBaseline(): ContainerData {
+        val hw = ContainerDefaultsResolver.currentHardwareDefaults()
+        val hasActive = ContainerDefaultsResolver.activeHardwareDefaults != null
+        return hw.copy(
+            screenSize = if (hasActive) hw.screenSize else PluviaApp.getDefaultScreenSize(),
+            cpuList = if (hasActive) hw.cpuList else Container.getFallbackCPUList(),
+            cpuListWoW64 = if (hasActive) hw.cpuListWoW64 else Container.getFallbackCPUListWoW64(),
+            drives = Container.DEFAULT_DRIVES,
+        )
+    }
+
+    fun restoreDefaultContainerData(context: Context): ContainerData {
+        runCatching { setContainerDefaults(context) }
+            .onFailure { Timber.tag("ContainerUtils").w(it, "Failed to refresh container defaults before restore") }
+        PrefManager.clearContainerDefaultOverrides()
+        return getDefaultContainerData()
     }
 
     fun getGPUCards(context: Context): Map<Int, GpuInfo> {
@@ -242,85 +240,7 @@ object ContainerUtils {
             Timber.tag("ContainerUtils").w("rejected html5 as the global default container variant")
             return
         }
-        PrefManager.screenSize = containerData.screenSize
-        PrefManager.unfoldedScreenSize = containerData.unfoldedScreenSize
-        PrefManager.envVars = containerData.envVars
-        PrefManager.graphicsDriver = containerData.graphicsDriver
-        PrefManager.graphicsDriverVersion = containerData.graphicsDriverVersion
-        PrefManager.graphicsDriverConfig = containerData.graphicsDriverConfig
-        PrefManager.rendererPresentMode = containerData.rendererPresentMode
-        PrefManager.displayRendererMode = containerData.displayRenderer
-        PrefManager.displayServer = containerData.displayServer
-        PrefManager.sfCompatMode = containerData.sfCompatMode
-        PrefManager.dxWrapper = containerData.dxwrapper
-        PrefManager.dxWrapperConfig = containerData.dxwrapperConfig
-        PrefManager.audioDriver = containerData.audioDriver
-        PrefManager.pulseaudioLowLatency = containerData.pulseaudioLowLatency
-        PrefManager.gnaudioLowLatency = containerData.gnaudioLowLatency
-        PrefManager.micEnabled = containerData.micEnabled
-        PrefManager.winComponents = containerData.wincomponents
-        PrefManager.drives = containerData.drives
-        PrefManager.execArgs = containerData.execArgs
-        PrefManager.launchRealSteam = containerData.launchRealSteam
-        PrefManager.launchBionicSteam = containerData.launchBionicSteam
-        PrefManager.cpuList = containerData.cpuList
-        PrefManager.cpuListWoW64 = containerData.cpuListWoW64
-        PrefManager.wow64Mode = containerData.wow64Mode
-        PrefManager.startupSelection = containerData.startupSelection.toInt()
-        PrefManager.box86Version = containerData.box86Version
-        PrefManager.box64Version = containerData.box64Version
-        PrefManager.box86Preset = containerData.box86Preset
-        PrefManager.box64Preset = containerData.box64Preset
-
-        PrefManager.csmt = containerData.csmt
-        PrefManager.videoPciDeviceID = containerData.videoPciDeviceID
-        PrefManager.offScreenRenderingMode = containerData.offScreenRenderingMode
-        PrefManager.strictShaderMath = containerData.strictShaderMath
-        PrefManager.videoMemorySize = containerData.videoMemorySize
-        PrefManager.mouseWarpOverride = containerData.mouseWarpOverride
-        PrefManager.useDRI3 = containerData.useDRI3
-        PrefManager.hdrEnabled = containerData.hdrEnabled
-        PrefManager.gamescopeOutputResolution = containerData.gamescopeOutputResolution
-        PrefManager.gamescopeGuestGl = containerData.gamescopeGuestGl
-        PrefManager.neuralscaleBackend = containerData.neuralscaleBackend
-        PrefManager.neuralscaleSharpness = containerData.neuralscaleSharpness
-        PrefManager.neuralscaleSpoof = containerData.neuralscaleSpoof
-        PrefManager.neuralscalePower = containerData.neuralscalePower
-        PrefManager.neuralscaleUltraPerf = containerData.neuralscaleUltraPerf
-        PrefManager.disableMouseInput = containerData.disableMouseInput
-        PrefManager.externalDisplayInputMode = containerData.externalDisplayMode
-        PrefManager.externalDisplaySwap = containerData.externalDisplaySwap
-        PrefManager.containerLanguage = containerData.language
-        PrefManager.containerVariant = containerData.containerVariant
-        PrefManager.wineVersion = containerData.wineVersion
-        // Persist emulator/fexcore defaults for future containers
-        PrefManager.emulator = containerData.emulator
-        PrefManager.fexcoreVersion = containerData.fexcoreVersion
-        PrefManager.fexcoreTSOMode = containerData.fexcoreTSOMode
-        PrefManager.fexcoreX87Mode = containerData.fexcoreX87Mode
-        PrefManager.fexcoreMultiBlock = containerData.fexcoreMultiBlock
-        PrefManager.fexcorePreset = containerData.fexcorePreset
-		// Persist renderer and controller defaults
-		PrefManager.renderer = containerData.renderer
-        PrefManager.useSteamInput = containerData.useSteamInput
-        PrefManager.xinputEnabled = containerData.enableXInput
-		PrefManager.dinputEnabled = containerData.enableDInput
-		PrefManager.dinputMapperType = containerData.dinputMapperType.toInt()
-        PrefManager.forceDlc = containerData.forceDlc
-        PrefManager.localSavesOnly = containerData.localSavesOnly
-        PrefManager.steamOfflineMode = containerData.steamOfflineMode
-        PrefManager.loadMods = containerData.loadMods
-        PrefManager.epicOfflineMode = containerData.epicOfflineMode
-        PrefManager.useLegacyDRM = containerData.useLegacyDRM
-        PrefManager.unpackFiles = containerData.unpackFiles
-        PrefManager.suspendPolicy = containerData.suspendPolicy
-        PrefManager.fasterExternalLoading = containerData.fasterExternalLoading
-        PrefManager.portraitMode = containerData.portraitMode
-        PrefManager.portraitBelowCutout = containerData.portraitBelowCutout
-        PrefManager.sharpnessEffect = containerData.sharpnessEffect
-        PrefManager.sharpnessLevel = containerData.sharpnessLevel
-        PrefManager.sharpnessDenoise = containerData.sharpnessDenoise
-        PrefManager.vibrationIntensity = containerData.vibrationIntensity
+        PrefManager.applySparseContainerDefaultOverrides(containerData, effectiveDefaultBaseline())
     }
 
     fun toContainerData(container: Container): ContainerData {
@@ -1071,39 +991,34 @@ object ContainerUtils {
         containerManager: ContainerManager,
         customConfig: ContainerData? = null,
     ): Container {
-         // Determine game source
+        // Determine game source
         val gameSource = extractGameSourceFromContainerId(appId)
 
-        // Set up container drives to include app
         val defaultDrives = PrefManager.drives
-        val drives = when (gameSource) {
+        val (gameDirPath, drives) = when (gameSource) {
             GameSource.STEAM -> {
-                // For Steam games, set up the app directory path
                 val gameId = extractGameIdFromContainerId(appId)
                 val appDirPath = SteamService.getAppDirPath(gameId)
                 val drive: Char = Container.getNextAvailableDriveLetter(defaultDrives)
-                "$defaultDrives$drive:$appDirPath"
+                appDirPath to "$defaultDrives$drive:$appDirPath"
             }
 
             GameSource.CUSTOM_GAME -> {
-                // For Custom Games, find the game folder and map it to A: drive
                 val gameFolderPath = CustomGameScanner.getFolderPathFromAppId(appId)
                 if (gameFolderPath != null) {
-                    // Check if A: is already in defaultDrives, if not use it, otherwise use next available
                     val drive: Char = if (defaultDrives.contains("A:")) {
                         Container.getNextAvailableDriveLetter(defaultDrives)
                     } else {
                         'A'
                     }
-                    "$defaultDrives$drive:$gameFolderPath"
+                    gameFolderPath to "$defaultDrives$drive:$gameFolderPath"
                 } else {
                     Timber.w("Could not find folder path for Custom Game: $appId")
-                    defaultDrives
+                    null to defaultDrives
                 }
             }
 
             GameSource.GOG -> {
-                // For GOG games, map the specific game directory to A: drive
                 val gameId = extractGameIdFromContainerId(appId)
                 val game = GOGService.getGOGGameOf(gameId.toString())
                 if (game != null && game.installPath.isNotEmpty()) {
@@ -1113,15 +1028,14 @@ object ContainerUtils {
                     } else {
                         'A'
                     }
-                    "$defaultDrives$drive:$gameInstallPath"
+                    gameInstallPath to "$defaultDrives$drive:$gameInstallPath"
                 } else {
                     Timber.w("Could not find GOG game info for: $gameId, using default drives")
-                    defaultDrives
+                    null to defaultDrives
                 }
             }
 
             GameSource.EPIC -> {
-                // For Epic games, map the specific game directory to A: drive
                 val gameId = extractGameIdFromContainerId(appId)
                 val game = EpicService.getEpicGameOf(gameId)
 
@@ -1135,19 +1049,18 @@ object ContainerUtils {
                     } else {
                         'A'
                     }
-                    "$defaultDrives$drive:$gameInstallPath"
+                    gameInstallPath to "$defaultDrives$drive:$gameInstallPath"
                 } else {
                     if (game == null) {
                         Timber.tag("Epic").w("Could not find Epic game info for: $gameId, using default drives")
                     } else {
                         Timber.tag("Epic").w("Epic game $gameId has empty install path, using default drives")
                     }
-                    defaultDrives
+                    null to defaultDrives
                 }
             }
 
             GameSource.AMAZON -> {
-                // For Amazon games, map the specific game directory to A: drive
                 val appIdInt = runCatching { extractGameIdFromContainerId(appId) }.getOrNull()
                 val installPath = if (appIdInt != null) {
                     AmazonService.getInstallPathByAppId(appIdInt)
@@ -1159,10 +1072,10 @@ object ContainerUtils {
                     } else {
                         'A'
                     }
-                    "$defaultDrives$drive:$installPath"
+                    installPath to "$defaultDrives$drive:$installPath"
                 } else {
                     Timber.w("Could not find Amazon game install path for appId: $appIdInt, using default drives")
-                    defaultDrives
+                    null to defaultDrives
                 }
             }
 
@@ -1170,20 +1083,13 @@ object ContainerUtils {
                 val installPath = StoreGames.installPath(extractGameIdFromContainerId(appId))
                 if (installPath != null) {
                     val drive: Char = if (defaultDrives.contains("A:")) Container.getNextAvailableDriveLetter(defaultDrives) else 'A'
-                    "$defaultDrives$drive:$installPath"
+                    installPath to "$defaultDrives$drive:$installPath"
                 } else {
-                    defaultDrives
+                    null to defaultDrives
                 }
             }
         }
         Timber.d("Prepared container drives: $drives")
-
-        // Prepare container data with default DX wrapper to start
-        val initialDxWrapper = if (customConfig?.dxwrapper != null) {
-            customConfig.dxwrapper
-        } else {
-            PrefManager.dxWrapper // Use default until we get the real version
-        }
 
         // Set up data for container creation
         val data = JSONObject()
@@ -1232,7 +1138,7 @@ object ContainerUtils {
         // For Custom Games, pre-populate executablePath if there's exactly one valid .exe
         if (gameSource == GameSource.CUSTOM_GAME) {
             try {
-                val gameFolderPath = CustomGameScanner.getFolderPathFromAppId(appId)
+                val gameFolderPath = gameDirPath ?: CustomGameScanner.getFolderPathFromAppId(appId)
                 if (!gameFolderPath.isNullOrEmpty() && container.executablePath.isEmpty()) {
                     val auto = CustomGameScanner.findUniqueExeRelativeToFolder(gameFolderPath)
                     if (auto != null) {
@@ -1292,179 +1198,86 @@ object ContainerUtils {
             }
         }
 
-        // Initialize container with default/custom config or best config
-        var containerData = if (customConfig != null) {
-            // Use custom config, but ensure drives are set if not specified
-            if (customConfig.drives == Container.DEFAULT_DRIVES) {
+        val profile = ContainerDefaultsResolver.activeProfile
+            ?: buildDeviceProfile(context).also { ContainerDefaultsResolver.updateActiveProfile(it) }
+        val vrGame = isVrGame(appId, gameSource)
+
+        val containerData = if (customConfig != null) {
+            var custom = if (customConfig.drives == Container.DEFAULT_DRIVES) {
                 customConfig.copy(drives = drives)
             } else {
                 customConfig
             }
+            if (!bestConfigMap.isNullOrEmpty()) {
+                custom = applyBestConfigMapToContainerData(custom, bestConfigMap!!)
+            }
+            ContainerDefaultsResolver.applyDeviceSafetyGuards(custom, profile, isVrGame = vrGame)
         } else {
-            // Use default config with drives
-            ContainerData(
-                screenSize = PrefManager.screenSize,
-                unfoldedScreenSize = PrefManager.unfoldedScreenSize,
-                envVars = PrefManager.envVars,
-                cpuList = PrefManager.cpuList,
-                cpuListWoW64 = PrefManager.cpuListWoW64,
-                graphicsDriver = PrefManager.graphicsDriver,
-                graphicsDriverVersion = PrefManager.graphicsDriverVersion,
-                graphicsDriverConfig = PrefManager.graphicsDriverConfig,
-                rendererPresentMode = PrefManager.rendererPresentMode,
-                displayRenderer = PrefManager.displayRendererMode,
-                displayServer = PrefManager.displayServer,
-                sfCompatMode = PrefManager.sfCompatMode,
-                dxwrapper = initialDxWrapper,
-                dxwrapperConfig = PrefManager.dxWrapperConfig,
-                audioDriver = PrefManager.audioDriver,
-                pulseaudioLowLatency = PrefManager.pulseaudioLowLatency,
-                gnaudioLowLatency = PrefManager.gnaudioLowLatency,
-                micEnabled = PrefManager.micEnabled,
-                wincomponents = PrefManager.winComponents,
+            val gameDir = gameDirPath?.takeIf { it.isNotBlank() }?.let(::File)
+            val localSignals = LocalGameSignalDetector.detect(
+                context = context,
+                gameDir = gameDir,
+                gameSource = gameSource,
+                executablePath = container.executablePath.ifBlank { null },
+                isVrGame = vrGame,
+            )
+            val userBase = getDefaultContainerData()
+            val userCustomizedKeys = PrefManager.customizedContainerDefaultKeys()
+
+            val needsSteamDxFallback = gameSource == GameSource.STEAM &&
+                localSignals.directXMajor == null &&
+                bestConfigMap?.containsKey("dxwrapper") != true &&
+                "dxwrapper" !in userCustomizedKeys
+
+            val fallbackDirectXMajor = if (needsSteamDxFallback) {
+                fetchSteamDirectXMajorFallback(appId)
+            } else {
+                null
+            }
+
+            val resolved = ContainerDefaultsResolver.resolveForNewContainer(
+                profile = profile,
+                userBase = userBase,
+                userCustomizedKeys = userCustomizedKeys,
+                signals = localSignals,
+                bestConfigMap = bestConfigMap,
+                fallbackDirectXMajor = fallbackDirectXMajor,
                 drives = drives,
-                execArgs = PrefManager.execArgs,
-                showFPS = false,
-                launchRealSteam = PrefManager.launchRealSteam,
-                launchBionicSteam = PrefManager.launchBionicSteam,
-                wow64Mode = PrefManager.wow64Mode,
-                startupSelection = PrefManager.startupSelection.toByte(),
-                box86Version = PrefManager.box86Version,
-                box64Version = PrefManager.box64Version,
-                box86Preset = PrefManager.box86Preset,
-                box64Preset = PrefManager.box64Preset,
-                desktopTheme = WineThemeManager.DEFAULT_DESKTOP_THEME,
-                language = PrefManager.containerLanguage,
-                containerVariant = PrefManager.containerVariant,
-                wineVersion = PrefManager.wineVersion,
-                emulator = PrefManager.emulator,
-                fexcoreVersion = PrefManager.fexcoreVersion,
-                fexcoreTSOMode = PrefManager.fexcoreTSOMode,
-                fexcoreX87Mode = PrefManager.fexcoreX87Mode,
-                fexcoreMultiBlock = PrefManager.fexcoreMultiBlock,
-                fexcorePreset = PrefManager.fexcorePreset,
-                renderer = PrefManager.renderer,
-                csmt = PrefManager.csmt,
-                videoPciDeviceID = PrefManager.videoPciDeviceID,
-                offScreenRenderingMode = PrefManager.offScreenRenderingMode,
-                strictShaderMath = PrefManager.strictShaderMath,
-                useDRI3 = PrefManager.useDRI3,
-                hdrEnabled = PrefManager.hdrEnabled,
-                gamescopeOutputResolution = PrefManager.gamescopeOutputResolution,
-                gamescopeGuestGl = PrefManager.gamescopeGuestGl,
-                neuralscaleBackend = PrefManager.neuralscaleBackend,
-                    neuralscaleSharpness = PrefManager.neuralscaleSharpness,
-                neuralscaleSpoof = PrefManager.neuralscaleSpoof,
-                neuralscalePower = PrefManager.neuralscalePower,
-                neuralscaleUltraPerf = PrefManager.neuralscaleUltraPerf,
-                videoMemorySize = PrefManager.videoMemorySize,
-                mouseWarpOverride = PrefManager.mouseWarpOverride,
-                enableXInput = PrefManager.xinputEnabled,
-                enableDInput = PrefManager.dinputEnabled,
-                dinputMapperType = PrefManager.dinputMapperType.toByte(),
-                disableMouseInput = PrefManager.disableMouseInput,
-                forceDlc = PrefManager.forceDlc,
-                steamOfflineMode = PrefManager.steamOfflineMode,
-                loadMods = PrefManager.loadMods,
-                epicOfflineMode = PrefManager.epicOfflineMode,
-                useLegacyDRM = PrefManager.useLegacyDRM,
-                unpackFiles = PrefManager.unpackFiles,
-                suspendPolicy = PrefManager.suspendPolicy,
-                fasterExternalLoading = PrefManager.fasterExternalLoading,
-                portraitMode = PrefManager.portraitMode,
-                portraitBelowCutout = PrefManager.portraitBelowCutout,
-                externalDisplayMode = PrefManager.externalDisplayInputMode,
-                externalDisplaySwap = PrefManager.externalDisplaySwap,
-                vibrationIntensity = PrefManager.vibrationIntensity,
             )
-        }
-
-        // Apply best config map to containerData if available (full validated config on first run when components exist)
-        containerData = if (bestConfigMap != null && bestConfigMap.isNotEmpty()) {
-            applyBestConfigMapToContainerData(containerData, bestConfigMap)
-        } else {
-            containerData
-        }
-
-        if (BuildConfig.XR_BUILD && MainActivity.isMetaQuest()) {
-            val kvs = KeyValueSet(containerData.graphicsDriverConfig)
-            kvs.put("adrenotoolsTurnip", "0")
-            containerData = containerData.copy(graphicsDriverConfig = kvs.toString())
-        }
-
-        if (BuildConfig.XR_BUILD) {
-            containerData = containerData.copy(
-                launchRealSteam = true,
-                launchBionicSteam = false,
-                steamType = Container.STEAM_TYPE_HEADLESS,
+            Timber.tag("ContainerUtils").i(
+                "Resolved container defaults for %s (gpu=%s, dx=%s, rules=%s)",
+                appId,
+                resolved.gpuProfile,
+                localSignals.directXMajor ?: fallbackDirectXMajor,
+                resolved.appliedRules.joinToString(","),
             )
-            if (isVrGame(appId, gameSource)) {
-                containerData = containerData.copy(windowsVrEnabled = true, openCompositeEnabled = true)
-            }
+            resolved.containerData
         }
 
-        if (Build.MANUFACTURER.equals("samsung", ignoreCase = true) && GPUInformation.isAdreno740(context)) {
-            val ev = EnvVars(containerData.envVars)
-            if (!ev.has("FD_DEV_FEATURES")) {
-                ev.put("FD_DEV_FEATURES", "enable_tp_ubwc_flag_hint=1")
-                containerData = containerData.copy(envVars = ev.toString())
-            }
-        }
-
-        // If custom config is provided, just apply it and return
-        if (customConfig?.dxwrapper != null) {
-            applyToContainer(context, container, containerData)
-            SessionReport.markConfigApplied(container, if (bestConfigMap.isNullOrEmpty()) "default" else "known", bestConfigMatch)
-            return container
-        }
-
-        // No custom config, so determine the DX wrapper synchronously (only for Steam games)
-        // For GOG and Custom Games, use the default DX wrapper from preferences
-        if (gameSource == GameSource.STEAM) {
-            runBlocking {
-                try {
-                    Timber.i("Fetching DirectX version synchronously for app $appId")
-
-                    val gameId = extractGameIdFromContainerId(appId)
-                    // Create CompletableDeferred to wait for result
-                    val deferred = kotlinx.coroutines.CompletableDeferred<Int>()
-
-                    // Start the async fetch but wait for it to complete
-                    SteamUtils.fetchDirect3DMajor(gameId) { dxVersion ->
-                        deferred.complete(dxVersion)
-                    }
-
-                    // Wait for the result with a timeout
-                    val dxVersion = try {
-                        withTimeout(10000) { deferred.await() }
-                    } catch (e: Exception) {
-                        Timber.w(e, "Timeout waiting for DirectX version")
-                        -1 // Default on timeout
-                    }
-
-                    // Set wrapper based on DirectX version
-                    val newDxWrapper = when {
-                        dxVersion == 12 -> "vkd3d"
-                        dxVersion in 1..8 -> "wined3d"
-                        else -> containerData.dxwrapper // Keep existing for DX10/11 or errors
-                    }
-
-                    // Update the wrapper if needed
-                    if (newDxWrapper != containerData.dxwrapper) {
-                        Timber.i("Setting DX wrapper for app $appId to $newDxWrapper (DirectX version: $dxVersion)")
-                        containerData.dxwrapper = newDxWrapper
-                    }
-                } catch (e: Exception) {
-                    Timber.w(e, "Error determining DirectX version: ${e.message}")
-                    // Continue with default wrapper on error
-                }
-            }
-        }
-
-        // Apply container data with the determined DX wrapper
         applyToContainer(context, container, containerData)
         SessionReport.markConfigApplied(container, if (bestConfigMap.isNullOrEmpty()) "default" else "known", bestConfigMatch)
         return container
+    }
+
+    private fun fetchSteamDirectXMajorFallback(appId: String): Int? = runBlocking {
+        try {
+            Timber.i("Fetching DirectX version synchronously for app $appId")
+            val gameId = extractGameIdFromContainerId(appId)
+            val deferred = kotlinx.coroutines.CompletableDeferred<Int>()
+            SteamUtils.fetchDirect3DMajor(gameId) { dxVersion ->
+                deferred.complete(dxVersion)
+            }
+            val dxVersion = try {
+                withTimeout(10000) { deferred.await() }
+            } catch (e: Exception) {
+                Timber.w(e, "Timeout waiting for DirectX version")
+                -1
+            }
+            dxVersion.takeIf { it > 0 }
+        } catch (e: Exception) {
+            Timber.w(e, "Error determining DirectX version: ${e.message}")
+            null
+        }
     }
 
     fun getOrCreateContainer(context: Context, appId: String): Container {

@@ -30,9 +30,11 @@ import app.gamenative.ui.enums.HomeDestination
 import app.gamenative.ui.enums.LibraryTab
 import app.gamenative.ui.enums.Orientation
 import app.gamenative.ui.enums.PaneType
+import app.gamenative.utils.ContainerDefaultsResolver
 import com.materialkolor.PaletteStyle
 import com.winlator.box86_64.Box86_64Preset
 import com.winlator.container.Container
+import com.winlator.container.ContainerData
 import com.winlator.core.DefaultVersion
 import `in`.dragonbra.javasteam.enums.EPersonaState
 import java.io.IOException
@@ -277,7 +279,11 @@ object PrefManager {
     /* Container Default Settings */
     private val SCREEN_SIZE = stringPreferencesKey("screen_size")
     var screenSize: String
-        get() = getPref(SCREEN_SIZE, PluviaApp.getDefaultScreenSize())
+        get() = getPref(
+            SCREEN_SIZE,
+            ContainerDefaultsResolver.activeHardwareDefaults?.containerData?.screenSize
+                ?: PluviaApp.getDefaultScreenSize(),
+        )
         set(value) {
             setPref(SCREEN_SIZE, value)
         }
@@ -298,14 +304,14 @@ object PrefManager {
 
     private val ENV_VARS = stringPreferencesKey("env_vars")
     var envVars: String
-        get() = getPref(ENV_VARS, Container.DEFAULT_ENV_VARS)
+        get() = getPref(ENV_VARS, ContainerDefaultsResolver.currentHardwareDefaults().envVars)
         set(value) {
             setPref(ENV_VARS, value)
         }
 
     private val GRAPHICS_DRIVER = stringPreferencesKey("graphics_driver")
     var graphicsDriver: String
-        get() = getPref(GRAPHICS_DRIVER, Container.DEFAULT_GRAPHICS_DRIVER)
+        get() = getPref(GRAPHICS_DRIVER, ContainerDefaultsResolver.currentHardwareDefaults().graphicsDriver)
         set(value) {
             setPref(GRAPHICS_DRIVER, value)
         }
@@ -319,7 +325,7 @@ object PrefManager {
 
     private val GRAPHICS_DRIVER_CONFIG = stringPreferencesKey("graphics_driver_config")
     var graphicsDriverConfig: String
-        get() = getPref(GRAPHICS_DRIVER_CONFIG, Container.DEFAULT_GRAPHICSDRIVERCONFIG)
+        get() = getPref(GRAPHICS_DRIVER_CONFIG, ContainerDefaultsResolver.currentHardwareDefaults().graphicsDriverConfig)
         set(value) {
             setPref(GRAPHICS_DRIVER_CONFIG, value)
         }
@@ -333,7 +339,7 @@ object PrefManager {
 
     private val DISPLAY_SERVER = stringPreferencesKey("display_server")
     var displayServer: String
-        get() = getPref(DISPLAY_SERVER, DefaultVersion.DISPLAY_SERVER)
+        get() = getPref(DISPLAY_SERVER, ContainerDefaultsResolver.currentHardwareDefaults().displayServer)
         set(value) {
             setPref(DISPLAY_SERVER, value)
         }
@@ -442,21 +448,21 @@ object PrefManager {
 
     private val CONTAINER_VARIANT = stringPreferencesKey("container_variant")
     var containerVariant: String
-        get() = getPref(CONTAINER_VARIANT, Container.DEFAULT_VARIANT)
+        get() = getPref(CONTAINER_VARIANT, ContainerDefaultsResolver.currentHardwareDefaults().containerVariant)
         set(value) {
             setPref(CONTAINER_VARIANT, value)
         }
 
     private val WINE_VERSION = stringPreferencesKey("wine_version")
     var wineVersion: String
-        get() = getPref(WINE_VERSION, Container.DEFAULT_WINE_VERSION)
+        get() = getPref(WINE_VERSION, ContainerDefaultsResolver.currentHardwareDefaults().wineVersion)
         set(value) {
             setPref(WINE_VERSION, value)
         }
 
     private val EMULATOR = stringPreferencesKey("emulator")
     var emulator: String
-        get() = getPref(EMULATOR, Container.DEFAULT_EMULATOR)
+        get() = getPref(EMULATOR, ContainerDefaultsResolver.currentHardwareDefaults().emulator)
         set(value) {
             setPref(EMULATOR, value)
         }
@@ -491,14 +497,14 @@ object PrefManager {
 
     private val DXWRAPPER = stringPreferencesKey("dxwrapper")
     var dxWrapper: String
-        get() = getPref(DXWRAPPER, Container.DEFAULT_DXWRAPPER)
+        get() = getPref(DXWRAPPER, ContainerDefaultsResolver.currentHardwareDefaults().dxwrapper)
         set(value) {
             setPref(DXWRAPPER, value)
         }
 
     private val DXWRAPPER_CONFIG = stringPreferencesKey("dxwrapperConfig")
     var dxWrapperConfig: String
-        get() = getPref(DXWRAPPER_CONFIG, Container.DEFAULT_DXWRAPPERCONFIG)
+        get() = getPref(DXWRAPPER_CONFIG, ContainerDefaultsResolver.currentHardwareDefaults().dxwrapperConfig)
         set(value) {
             setPref(DXWRAPPER_CONFIG, value)
         }
@@ -736,7 +742,7 @@ object PrefManager {
 
     private val LAUNCH_REAL_STEAM = booleanPreferencesKey("launch_real_steam")
     var launchRealSteam: Boolean
-        get() = getPref(LAUNCH_REAL_STEAM, false)
+        get() = getPref(LAUNCH_REAL_STEAM, ContainerDefaultsResolver.currentHardwareDefaults().launchRealSteam)
         set(value) {
             setPref(LAUNCH_REAL_STEAM, value)
         }
@@ -821,14 +827,22 @@ object PrefManager {
 
     private val CPU_LIST = stringPreferencesKey("cpu_list")
     var cpuList: String
-        get() = getPref(CPU_LIST, Container.getFallbackCPUList())
+        get() = getPref(
+            CPU_LIST,
+            ContainerDefaultsResolver.activeHardwareDefaults?.containerData?.cpuList
+                ?: Container.getFallbackCPUList(),
+        )
         set(value) {
             setPref(CPU_LIST, value)
         }
 
     private val CPU_LIST_WOW64 = stringPreferencesKey("cpu_list_wow64")
     var cpuListWoW64: String
-        get() = getPref(CPU_LIST_WOW64, Container.getFallbackCPUListWoW64())
+        get() = getPref(
+            CPU_LIST_WOW64,
+            ContainerDefaultsResolver.activeHardwareDefaults?.containerData?.cpuListWoW64
+                ?: Container.getFallbackCPUListWoW64(),
+        )
         set(value) {
             setPref(CPU_LIST_WOW64, value)
         }
@@ -926,7 +940,7 @@ object PrefManager {
 
     private val VIDEO_MEMORY_SIZE = stringPreferencesKey("videoMemorySize")
     var videoMemorySize: String
-        get() = getPref(VIDEO_MEMORY_SIZE, "2048")
+        get() = getPref(VIDEO_MEMORY_SIZE, ContainerDefaultsResolver.currentHardwareDefaults().videoMemorySize)
         set(value) {
             setPref(VIDEO_MEMORY_SIZE, value)
         }
@@ -1021,6 +1035,202 @@ object PrefManager {
             setPref(EXEC_ARGS, value)
         }
 
+    private val containerDefaultKeys: List<Preferences.Key<*>> = listOf(
+        SCREEN_SIZE,
+        UNFOLDED_SCREEN_SIZE,
+        ENV_VARS,
+        GRAPHICS_DRIVER,
+        GRAPHICS_DRIVER_VERSION,
+        GRAPHICS_DRIVER_CONFIG,
+        RENDERER_PRESENT_MODE,
+        DISPLAY_RENDERER_MODE,
+        USE_LEGACY_RENDERER,
+        DISPLAY_SERVER,
+        SF_COMPAT_MODE,
+        DXWRAPPER,
+        DXWRAPPER_CONFIG,
+        AUDIO_DRIVER,
+        PULSEAUDIO_LOW_LATENCY,
+        GNAUDIO_LOW_LATENCY,
+        MIC_ENABLED,
+        WIN_COMPONENTS,
+        DRIVES,
+        EXEC_ARGS,
+        LAUNCH_REAL_STEAM,
+        LAUNCH_BIONIC_STEAM,
+        CPU_LIST,
+        CPU_LIST_WOW64,
+        WOW64_MODE,
+        STARTUP_SELECTION,
+        BOX_86_VERSION,
+        BOX_64_VERSION,
+        BOX86_PRESET,
+        BOX64_PRESET,
+        CONTAINER_LANGUAGE,
+        CONTAINER_VARIANT,
+        FORCE_DLC,
+        LOCAL_SAVES_ONLY,
+        STEAM_OFFLINE_MODE,
+        LOAD_MODS,
+        EPIC_OFFLINE_MODE,
+        USE_LEGACY_DRM,
+        UNPACK_FILES,
+        SUSPEND_POLICY,
+        FASTER_EXTERNAL_LOADING,
+        WINE_VERSION,
+        EMULATOR,
+        FEXCORE_VERSION,
+        FEXCORE_TSO_MODE,
+        FEXCORE_X87_MODE,
+        FEXCORE_MULTIBLOCK,
+        FEXCORE_PRESET,
+        RENDERER,
+        CSMT,
+        VIDEO_PCI_DEVICE_ID,
+        OFFSCREEN_RENDERING_MODE,
+        STRICT_SHADER_MATH,
+        VIDEO_MEMORY_SIZE,
+        MOUSE_WARP_OVERRIDE,
+        USE_DRI3,
+        HDR_ENABLED,
+        GAMESCOPE_OUTPUT_RESOLUTION,
+        GAMESCOPE_GUEST_GL,
+        NEURALSCALE_BACKEND,
+        NEURALSCALE_SHARPNESS,
+        NEURALSCALE_SPOOF,
+        NEURALSCALE_POWER,
+        NEURALSCALE_ULTRAPERF,
+        USE_STEAM_INPUT,
+        XINPUT_ENABLED,
+        DINPUT_ENABLED,
+        DINPUT_MAPPER_TYPE,
+        DISABLE_MOUSE_INPUT,
+        PORTRAIT_MODE,
+        PORTRAIT_BELOW_CUTOUT,
+        EXTERNAL_DISPLAY_INPUT_MODE,
+        EXTERNAL_DISPLAY_SWAP,
+        SHARPNESS_EFFECT,
+        SHARPNESS_LEVEL,
+        SHARPNESS_DENOISE,
+        VIBRATION_INTENSITY,
+    )
+
+    fun customizedContainerDefaultKeys(): Set<String> = runBlocking {
+        try {
+            val prefs = dataStore.data.first()
+            containerDefaultKeys.filter { prefs.contains(it) }.map { it.name }.toSet()
+        } catch (e: IOException) {
+            Timber.w(e, "Failed to read customized container default keys")
+            emptySet()
+        }
+    }
+
+    fun clearContainerDefaultOverrides() {
+        runBlocking {
+            editPrefs { pref ->
+                containerDefaultKeys.forEach { pref.remove(it) }
+            }
+        }
+    }
+
+    fun applySparseContainerDefaultOverrides(data: ContainerData, baseline: ContainerData) {
+        fun <T> MutablePreferences.putOrRemove(key: Preferences.Key<T>, value: T, defaultValue: T) {
+            if (value == defaultValue) remove(key) else this[key] = value
+        }
+
+        val normalizedSuspendPolicy = Container.normalizeSuspendPolicy(data.suspendPolicy)
+        val baselineSuspendPolicy = Container.normalizeSuspendPolicy(baseline.suspendPolicy)
+        val clampedSharpnessLevel = data.sharpnessLevel.coerceIn(0, 100)
+        val baselineSharpnessLevel = baseline.sharpnessLevel.coerceIn(0, 100)
+        val clampedSharpnessDenoise = data.sharpnessDenoise.coerceIn(0, 100)
+        val baselineSharpnessDenoise = baseline.sharpnessDenoise.coerceIn(0, 100)
+        val clampedVibrationIntensity = data.vibrationIntensity.coerceIn(0, 100)
+        val baselineVibrationIntensity = baseline.vibrationIntensity.coerceIn(0, 100)
+
+        runBlocking {
+            editPrefs { pref ->
+                pref.putOrRemove(SCREEN_SIZE, data.screenSize, baseline.screenSize)
+                pref.putOrRemove(UNFOLDED_SCREEN_SIZE, data.unfoldedScreenSize, baseline.unfoldedScreenSize)
+                pref.putOrRemove(ENV_VARS, data.envVars, baseline.envVars)
+                pref.putOrRemove(GRAPHICS_DRIVER, data.graphicsDriver, baseline.graphicsDriver)
+                pref.putOrRemove(GRAPHICS_DRIVER_VERSION, data.graphicsDriverVersion, baseline.graphicsDriverVersion)
+                pref.putOrRemove(GRAPHICS_DRIVER_CONFIG, data.graphicsDriverConfig, baseline.graphicsDriverConfig)
+                pref.putOrRemove(RENDERER_PRESENT_MODE, data.rendererPresentMode, baseline.rendererPresentMode)
+                pref.putOrRemove(DISPLAY_RENDERER_MODE, data.displayRenderer, baseline.displayRenderer)
+                if (data.displayRenderer == baseline.displayRenderer) {
+                    pref.remove(USE_LEGACY_RENDERER)
+                }
+                pref.putOrRemove(DISPLAY_SERVER, data.displayServer, baseline.displayServer)
+                pref.putOrRemove(SF_COMPAT_MODE, data.sfCompatMode, baseline.sfCompatMode)
+                pref.putOrRemove(DXWRAPPER, data.dxwrapper, baseline.dxwrapper)
+                pref.putOrRemove(DXWRAPPER_CONFIG, data.dxwrapperConfig, baseline.dxwrapperConfig)
+                pref.putOrRemove(AUDIO_DRIVER, data.audioDriver, baseline.audioDriver)
+                pref.putOrRemove(PULSEAUDIO_LOW_LATENCY, data.pulseaudioLowLatency, baseline.pulseaudioLowLatency)
+                pref.putOrRemove(GNAUDIO_LOW_LATENCY, data.gnaudioLowLatency, baseline.gnaudioLowLatency)
+                pref.putOrRemove(MIC_ENABLED, data.micEnabled, baseline.micEnabled)
+                pref.putOrRemove(WIN_COMPONENTS, data.wincomponents, baseline.wincomponents)
+                pref.putOrRemove(DRIVES, data.drives, baseline.drives)
+                pref.putOrRemove(EXEC_ARGS, data.execArgs, baseline.execArgs)
+                pref.putOrRemove(LAUNCH_REAL_STEAM, data.launchRealSteam, baseline.launchRealSteam)
+                pref.putOrRemove(LAUNCH_BIONIC_STEAM, data.launchBionicSteam, baseline.launchBionicSteam)
+                pref.putOrRemove(CPU_LIST, data.cpuList, baseline.cpuList)
+                pref.putOrRemove(CPU_LIST_WOW64, data.cpuListWoW64, baseline.cpuListWoW64)
+                pref.putOrRemove(WOW64_MODE, data.wow64Mode, baseline.wow64Mode)
+                pref.putOrRemove(STARTUP_SELECTION, data.startupSelection.toInt(), baseline.startupSelection.toInt())
+                pref.putOrRemove(BOX_86_VERSION, data.box86Version, baseline.box86Version)
+                pref.putOrRemove(BOX_64_VERSION, data.box64Version, baseline.box64Version)
+                pref.putOrRemove(BOX86_PRESET, data.box86Preset, baseline.box86Preset)
+                pref.putOrRemove(BOX64_PRESET, data.box64Preset, baseline.box64Preset)
+                pref.putOrRemove(CONTAINER_LANGUAGE, data.language, baseline.language)
+                pref.putOrRemove(CONTAINER_VARIANT, data.containerVariant, baseline.containerVariant)
+                pref.putOrRemove(FORCE_DLC, data.forceDlc, baseline.forceDlc)
+                pref.putOrRemove(LOCAL_SAVES_ONLY, data.localSavesOnly, baseline.localSavesOnly)
+                pref.putOrRemove(STEAM_OFFLINE_MODE, data.steamOfflineMode, baseline.steamOfflineMode)
+                pref.putOrRemove(LOAD_MODS, data.loadMods, baseline.loadMods)
+                pref.putOrRemove(EPIC_OFFLINE_MODE, data.epicOfflineMode, baseline.epicOfflineMode)
+                pref.putOrRemove(USE_LEGACY_DRM, data.useLegacyDRM, baseline.useLegacyDRM)
+                pref.putOrRemove(UNPACK_FILES, data.unpackFiles, baseline.unpackFiles)
+                pref.putOrRemove(SUSPEND_POLICY, normalizedSuspendPolicy, baselineSuspendPolicy)
+                pref.putOrRemove(FASTER_EXTERNAL_LOADING, data.fasterExternalLoading, baseline.fasterExternalLoading)
+                pref.putOrRemove(WINE_VERSION, data.wineVersion, baseline.wineVersion)
+                pref.putOrRemove(EMULATOR, data.emulator, baseline.emulator)
+                pref.putOrRemove(FEXCORE_VERSION, data.fexcoreVersion, baseline.fexcoreVersion)
+                pref.putOrRemove(FEXCORE_TSO_MODE, data.fexcoreTSOMode, baseline.fexcoreTSOMode)
+                pref.putOrRemove(FEXCORE_X87_MODE, data.fexcoreX87Mode, baseline.fexcoreX87Mode)
+                pref.putOrRemove(FEXCORE_MULTIBLOCK, data.fexcoreMultiBlock, baseline.fexcoreMultiBlock)
+                pref.putOrRemove(FEXCORE_PRESET, data.fexcorePreset, baseline.fexcorePreset)
+                pref.putOrRemove(RENDERER, data.renderer, baseline.renderer)
+                pref.putOrRemove(CSMT, data.csmt, baseline.csmt)
+                pref.putOrRemove(VIDEO_PCI_DEVICE_ID, data.videoPciDeviceID, baseline.videoPciDeviceID)
+                pref.putOrRemove(OFFSCREEN_RENDERING_MODE, data.offScreenRenderingMode, baseline.offScreenRenderingMode)
+                pref.putOrRemove(STRICT_SHADER_MATH, data.strictShaderMath, baseline.strictShaderMath)
+                pref.putOrRemove(VIDEO_MEMORY_SIZE, data.videoMemorySize, baseline.videoMemorySize)
+                pref.putOrRemove(MOUSE_WARP_OVERRIDE, data.mouseWarpOverride, baseline.mouseWarpOverride)
+                pref.putOrRemove(USE_DRI3, data.useDRI3, baseline.useDRI3)
+                pref.putOrRemove(HDR_ENABLED, data.hdrEnabled, baseline.hdrEnabled)
+                pref.putOrRemove(GAMESCOPE_OUTPUT_RESOLUTION, data.gamescopeOutputResolution, baseline.gamescopeOutputResolution)
+                pref.putOrRemove(GAMESCOPE_GUEST_GL, data.gamescopeGuestGl, baseline.gamescopeGuestGl)
+                pref.putOrRemove(NEURALSCALE_BACKEND, data.neuralscaleBackend, baseline.neuralscaleBackend)
+                pref.putOrRemove(NEURALSCALE_SHARPNESS, data.neuralscaleSharpness, baseline.neuralscaleSharpness)
+                pref.putOrRemove(NEURALSCALE_SPOOF, data.neuralscaleSpoof, baseline.neuralscaleSpoof)
+                pref.putOrRemove(NEURALSCALE_POWER, data.neuralscalePower, baseline.neuralscalePower)
+                pref.putOrRemove(NEURALSCALE_ULTRAPERF, data.neuralscaleUltraPerf, baseline.neuralscaleUltraPerf)
+                pref.putOrRemove(USE_STEAM_INPUT, data.useSteamInput, baseline.useSteamInput)
+                pref.putOrRemove(XINPUT_ENABLED, data.enableXInput, baseline.enableXInput)
+                pref.putOrRemove(DINPUT_ENABLED, data.enableDInput, baseline.enableDInput)
+                pref.putOrRemove(DINPUT_MAPPER_TYPE, data.dinputMapperType.toInt(), baseline.dinputMapperType.toInt())
+                pref.putOrRemove(DISABLE_MOUSE_INPUT, data.disableMouseInput, baseline.disableMouseInput)
+                pref.putOrRemove(PORTRAIT_MODE, data.portraitMode, baseline.portraitMode)
+                pref.putOrRemove(PORTRAIT_BELOW_CUTOUT, data.portraitBelowCutout, baseline.portraitBelowCutout)
+                pref.putOrRemove(EXTERNAL_DISPLAY_INPUT_MODE, data.externalDisplayMode, baseline.externalDisplayMode)
+                pref.putOrRemove(EXTERNAL_DISPLAY_SWAP, data.externalDisplaySwap, baseline.externalDisplaySwap)
+                pref.putOrRemove(SHARPNESS_EFFECT, data.sharpnessEffect, baseline.sharpnessEffect)
+                pref.putOrRemove(SHARPNESS_LEVEL, clampedSharpnessLevel, baselineSharpnessLevel)
+                pref.putOrRemove(SHARPNESS_DENOISE, clampedSharpnessDenoise, baselineSharpnessDenoise)
+                pref.putOrRemove(VIBRATION_INTENSITY, clampedVibrationIntensity, baselineVibrationIntensity)
+            }
+        }
+    }
 
     /* Recent Crash Flag */
     private val RECENTLY_CRASHED = booleanPreferencesKey("recently_crashed")

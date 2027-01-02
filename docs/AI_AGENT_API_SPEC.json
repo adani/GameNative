@@ -83,6 +83,11 @@
                     "type": "string",
                     "format": "binary",
                     "description": "Extension. Gzipped DXVK / VKD3D-Proton logs (dxvk_log.gz)"
+                  },
+                  "game_files": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Extension. Gzipped or raw GameFileInventory JSON (game_files.json.gz) listing installed/manifest game files."
                   }
                 }
               }
@@ -348,7 +353,7 @@
               "name": { "type": "string" },
               "store": {
                 "type": "string",
-                "enum": ["steam", "gog", "epic", "amazon", "custom"],
+                "enum": ["steam", "gog", "epic", "amazon", "ea", "ubisoft", "custom"],
                 "description": "Extension. Store the game came from."
               },
               "store_app_id": { "type": "string", "description": "Extension. Store-native app ID." },
@@ -366,7 +371,57 @@
                 "type": "array",
                 "description": "Extension. Owned DLC.",
                 "items": { "$ref": "#/components/schemas/DlcItem" }
-              }
+              },
+              "install_dir": { "type": "string", "description": "Extension. Store install folder name only (never an absolute Android host path)." },
+              "developers": {
+                "type": "array",
+                "description": "Extension. Developer names from local store metadata.",
+                "items": { "type": "string" }
+              },
+              "publishers": {
+                "type": "array",
+                "description": "Extension. Publisher names from local store metadata.",
+                "items": { "type": "string" }
+              },
+              "release_date": { "type": "string", "description": "Extension. Release date (YYYY-MM-DD or store date string)." },
+              "os_list": {
+                "type": "array",
+                "description": "Extension. Supported OS names from store metadata (e.g. windows, linux).",
+                "items": { "type": "string" }
+              },
+              "exe_arch": {
+                "type": "string",
+                "enum": ["x64", "x86", "arm64", "arm64ec"],
+                "description": "Extension. Target executable architecture."
+              },
+              "controller_support": { "type": "string", "description": "Extension. Store controller support level (e.g. full, partial)." },
+              "launch_options": {
+                "type": "array",
+                "description": "Extension. Store-defined launch options (static arguments only, never runtime auth tokens).",
+                "items": { "$ref": "#/components/schemas/GameLaunchOption" }
+              },
+              "depots": {
+                "type": "array",
+                "description": "Extension. Store depot/package metadata and installed manifest GIDs.",
+                "items": { "$ref": "#/components/schemas/GameDepotInfo" }
+              },
+              "install_scripts": {
+                "type": "array",
+                "description": "Extension. Relative paths to store install or prerequisite scripts.",
+                "items": { "type": "string" }
+              },
+              "prerequisites": {
+                "type": "array",
+                "description": "Extension. Required redistributables or prerequisites (e.g. vcrun2022, DirectX).",
+                "items": { "type": "string" }
+              },
+              "cloud_saves": { "$ref": "#/components/schemas/GameCloudSaveInfo" },
+              "drm_hints": {
+                "type": "array",
+                "description": "Extension. Non-secret DRM or third-party launcher requirement hints.",
+                "items": { "type": "string" }
+              },
+              "detected_tech": { "$ref": "#/components/schemas/ClientDetectedTech" }
             }
           },
           "device": {
@@ -753,6 +808,115 @@
             "description": "Extension. Multipart part names included in this turn.",
             "items": { "type": "string" }
           }
+        }
+      },
+      "GameLaunchOption": {
+        "type": "object",
+        "required": ["executable"],
+        "properties": {
+          "id": { "type": "string" },
+          "description": { "type": "string" },
+          "executable": { "type": "string" },
+          "arguments": { "type": "string" },
+          "working_dir": { "type": "string" },
+          "type": { "type": "string" },
+          "os_list": { "type": "string" },
+          "os_arch": { "type": "string" }
+        }
+      },
+      "GameDepotInfo": {
+        "type": "object",
+        "required": ["depot_id"],
+        "properties": {
+          "depot_id": { "type": "string" },
+          "manifest_gid": { "type": "string" },
+          "size": { "type": "integer", "format": "int64" },
+          "download": { "type": "integer", "format": "int64" },
+          "os_list": { "type": "string" },
+          "os_arch": { "type": "string" },
+          "language": { "type": "string" },
+          "dlc_app_id": { "type": "string" },
+          "depot_from_app": { "type": "string" },
+          "shared_install": { "type": "boolean" },
+          "installed": { "type": "boolean" }
+        }
+      },
+      "GameCloudSaveInfo": {
+        "type": "object",
+        "properties": {
+          "save_paths": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/GameSavePath" }
+          }
+        }
+      },
+      "GameSavePath": {
+        "type": "object",
+        "properties": {
+          "root": { "type": "string" },
+          "path": { "type": "string" },
+          "pattern": { "type": "string" },
+          "os_list": { "type": "string" },
+          "recursive": { "type": "boolean" }
+        }
+      },
+      "ClientDetectedTech": {
+        "type": "object",
+        "properties": {
+          "engines": { "type": "array", "items": { "type": "string" } },
+          "anti_cheats": { "type": "array", "items": { "type": "string" } },
+          "sdks": { "type": "array", "items": { "type": "string" } },
+          "launchers": { "type": "array", "items": { "type": "string" } },
+          "emulators": { "type": "array", "items": { "type": "string" } },
+          "bitness": { "type": "integer" }
+        }
+      },
+      "GameFileInventory": {
+        "type": "object",
+        "description": "Extension. JSON schema for the optional game_files multipart part (game_files.json.gz).",
+        "required": ["source", "store", "app_id", "total_files", "truncated", "files"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": ["steam_manifest", "gog_manifest", "amazon_manifest", "install_dir_scan"]
+          },
+          "store": {
+            "type": "string",
+            "enum": ["steam", "gog", "epic", "amazon", "ea", "ubisoft", "custom"]
+          },
+          "app_id": { "type": "string" },
+          "build_id": { "type": "string" },
+          "branch": { "type": "string" },
+          "total_files": { "type": "integer" },
+          "truncated": { "type": "boolean" },
+          "depots": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/GameFileDepotSummary" }
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 25000,
+            "items": { "$ref": "#/components/schemas/GameFileEntry" }
+          }
+        }
+      },
+      "GameFileDepotSummary": {
+        "type": "object",
+        "required": ["depot_id"],
+        "properties": {
+          "depot_id": { "type": "string" },
+          "manifest_gid": { "type": "string" },
+          "file_count": { "type": "integer" }
+        }
+      },
+      "GameFileEntry": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string" },
+          "size": { "type": "integer", "format": "int64" },
+          "depot_id": { "type": "string" },
+          "flags": { "type": "integer" }
         }
       }
     }

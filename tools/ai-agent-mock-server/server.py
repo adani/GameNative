@@ -49,6 +49,7 @@ ALLOWED_MULTIPART_PARTS: dict[str, tuple[str, bool]] = {
     "container_log": ("container_log.gz", True),
     "game_log": ("game_log.gz", True),
     "dxvk_log": ("dxvk_log.gz", True),
+    "game_files": ("game_files.json.gz", True),
 }
 JOB_PATH_RE = re.compile(r"^/v1/jobs/([A-Za-z0-9._-]+)$")
 JOB_CANCEL_RE = re.compile(r"^/v1/jobs/([A-Za-z0-9._-]+)/cancel$")
@@ -113,6 +114,18 @@ def count_gzip_lines(data: bytes) -> int | None:
 
 def summarize_part(name: str, data: bytes) -> str:
     filename, is_gzip = ALLOWED_MULTIPART_PARTS[name]
+    if name == "game_files":
+        try:
+            inventory = json.loads(gzip.decompress(data).decode("utf-8"))
+            if isinstance(inventory, dict):
+                total = inventory.get("total_files")
+                if not isinstance(total, int) or isinstance(total, bool):
+                    files = inventory.get("files")
+                    total = len(files) if isinstance(files, list) else 0
+                source = str(inventory.get("source") or "unknown")
+                return f"{total} files ({source}) in `{filename}`"
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
     if is_gzip:
         lines = count_gzip_lines(data)
         if lines is not None:

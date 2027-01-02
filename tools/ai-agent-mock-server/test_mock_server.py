@@ -433,6 +433,51 @@ class AiAgentMockServerTest(MockServerBaseTest):
             self.assertEqual(code, 400, f"expected 400 for size={bad_size!r}")
             self.assertEqual(body["error"]["code"], "invalid_request")
 
+    def test_multipart_game_files_inventory_summary(self):
+        base = self.start_server(mode="sync")
+        inventory_json = json.dumps(
+            {
+                "source": "steam_manifest",
+                "store": "steam",
+                "app_id": "1245620",
+                "build_id": "14820311",
+                "branch": "public",
+                "total_files": 2,
+                "truncated": False,
+                "depots": [{"depot_id": "1245621", "manifest_gid": "123456789", "file_count": 2}],
+                "files": [
+                    {"path": "Game/eldenring.exe", "size": 95123456, "depot_id": "1245621", "flags": 1},
+                    {"path": "Game/oo2core_6_win64.dll", "size": 1024000, "depot_id": "1245621"},
+                ],
+            }
+        ).encode("utf-8")
+        game_files_gz = gzip.compress(inventory_json)
+        payload = {
+            "api_version": 1,
+            "conversation_id": "conv-inv",
+            "turn_id": "turn-inv",
+            "turn_type": "report",
+            "game": {
+                "app_id": "STEAM_1245620",
+                "name": "ELDEN RING",
+                "store": "steam",
+                "store_app_id": "1245620",
+                "install_dir": "ELDEN RING",
+                "exe_arch": "x64",
+            },
+            "device": {"gpu": "Adreno 750"},
+            "report": {"configs": {"dxwrapper": "dxvk"}, "attached": ["game_files"]},
+            "history": [],
+        }
+        code, body = self.http_multipart(
+            f"{base}/v1/handoff",
+            payload,
+            extra_parts={"game_files": ("game_files.json.gz", "application/gzip", game_files_gz)},
+        )
+        self.assertEqual(code, 200)
+        reply_text = body["reply"]["text"]
+        self.assertIn("2 files (steam_manifest) in `game_files.json.gz`", reply_text)
+
 
 if __name__ == "__main__":
     unittest.main()

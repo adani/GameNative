@@ -174,6 +174,7 @@ Supports **two content types**:
    - `container_log` (optional, *extension*): `container_log.gz` (`application/gzip`) — GameNative container / launcher log (container boot, Box64/FEXCore, driver and DX wrapper loading).
    - `game_log` (optional, *extension*): `game_log.gz` (`application/gzip`) — the game's own log(s) (for example `Player.log`, `output_log.txt`, crash logs). If there are several files, gzip them as a tar archive.
    - `dxvk_log` (optional, *extension*): `dxvk_log.gz` (`application/gzip`) — DXVK / VKD3D-Proton logs (`*_d3d11.log`, `*_dxgi.log`, `vkd3d-proton.log`).
+   - `game_files` (optional, *extension*): `game_files.json.gz` (`application/gzip` or `application/json`) — client-supplied game file inventory (`GameFileInventory` JSON, e.g. from local depot manifests or install directory scan). Persisted per conversation on the server so follow-up turns inherit it without re-uploading.
 2. **`application/json`** (used when no files are attached): the `payload` JSON object directly.
 
 > [!NOTE]
@@ -204,7 +205,36 @@ Supports **two content types**:
     "install_size": 52428800000,
     "dlc": [
       { "id": "12346", "name": "Example Expansion", "installed": true, "enabled": true }
-    ]
+    ],
+    "install_dir": "ExampleGame",
+    "developers": ["Example Studio"],
+    "publishers": ["Example Publisher"],
+    "release_date": "2024-05-01",
+    "os_list": ["windows"],
+    "exe_arch": "x64",
+    "controller_support": "full",
+    "launch_options": [
+      { "id": "0", "description": "Play", "executable": "Bin/Game.exe", "arguments": "-dx11", "working_dir": "Bin", "type": "default", "os_list": "windows", "os_arch": "64" }
+    ],
+    "depots": [
+      { "depot_id": "12346", "manifest_gid": "1925130620768035844", "size": 52428800000, "download": 49000000000, "os_list": "windows", "os_arch": "64", "installed": true }
+    ],
+    "install_scripts": ["_CommonRedist/vcredist/installscript.vdf"],
+    "prerequisites": ["vcrun2022", "DirectX Jun 2010"],
+    "cloud_saves": {
+      "save_paths": [
+        { "root": "WinAppDataLocal", "path": "ExampleGame/Saved", "pattern": "*.sav", "os_list": "windows", "recursive": true }
+      ]
+    },
+    "drm_hints": ["third_party_cd_key"],
+    "detected_tech": {
+      "engines": ["Unreal"],
+      "anti_cheats": ["EasyAntiCheat"],
+      "sdks": ["DLSS"],
+      "launchers": [],
+      "emulators": [],
+      "bitness": 64
+    }
   },
   "device": {
     "name": "Example Device",
@@ -571,7 +601,7 @@ Good config advice depends on knowing exactly *what* is running *where*. This se
 
 | Object | Field | Example | Notes |
 |---|---|---|---|
-| `game` | `store` | `steam` | `steam`, `gog`, `epic`, `amazon`, `custom` (non-store/imported exe). |
+| `game` | `store` | `steam` | `steam`, `gog`, `epic`, `amazon`, `ea`, `ubisoft`, `custom` (non-store/imported exe). |
 | `game` | `store_app_id` | `12345` | The store's native ID. (`app_id` keeps the GameNative-prefixed form.) |
 | `game` | `version` | `1.0.7` | Human-readable game version if known (from the store manifest or the exe's version resource). |
 | `game` | `build_id` | `14820311` | Steam build ID / GOG build / Epic build version. Identifies the exact build. |
@@ -580,17 +610,26 @@ Good config advice depends on knowing exactly *what* is running *where*. This se
 | `game` | `executable`, `launch_args` | `Bin/Game.exe`, `-dx11` | Path relative to the install folder, plus any user launch options. |
 | `game` | `install_size` | `52428800000` | In bytes. |
 | `game` | `dlc[]` | `{id,name,installed,enabled}` | Owned DLC and whether each is installed/enabled. Matters for crashes and missing content. |
+| `game` | `install_dir` | `ExampleGame` | Store install folder name only (never an absolute Android host path). |
+| `game` | `developers[]`, `publishers[]`, `release_date` | `["Studio"]`, `2024-05-01` | Local store metadata. |
+| `game` | `os_list[]`, `exe_arch`, `controller_support` | `["windows"]`, `x64`, `full` | Supported OSes, PE binary arch (`x64`, `x86`, `arm64`, `arm64ec`), and controller support. |
+| `game` | `launch_options[]` | `[{id,description,executable,arguments,working_dir,type,os_list,os_arch}]` | Store-defined launch options (static arguments only, never runtime auth tokens). |
+| `game` | `depots[]` | `[{depot_id,manifest_gid,size,download,os_list,os_arch,language,dlc_app_id,depot_from_app,shared_install,installed}]` | Installed or available depots/packages from local store manifests. |
+| `game` | `install_scripts[]`, `prerequisites[]` | `["vcrun2022"]` | Install scripts and required redistributables/prerequisites (mapped to GameNative `win_component_hint`). |
+| `game` | `cloud_saves` | `{save_paths:[{root,path,pattern,os_list,recursive}]}` | Cloud save path rules known to the client. |
+| `game` | `drm_hints[]` | `["third_party_cd_key"]` | Non-secret DRM or third-party launcher requirement hints. |
+| `game` | `detected_tech` | `{engines,anti_cheats,sdks,launchers,emulators,bitness}` | Lightweight client-side detection hints merged into `get_game_tech_stack`. |
 | `device` | `api_level`, `ram_mb`, `abi` | `35`, `12288`, `arm64-v8a` | Extra detail alongside `android_version`. |
 | `device` | `gpu_driver`, `vulkan_version` | `Qualcomm 0800.32`, `1.3.284` | The system Vulkan driver, as reported by the device. |
 | `device` | `display` | `{width,height,refresh_hz}` | Native panel size and refresh rate. |
 | `container` | `wine_version`, `emulator`(+`_version`), `graphics_driver`(+`_version`), `dx_wrapper`(+`_version`), `vkd3d_version`, `screen_size` | see payload example | A summary of the runtime that was *actually used* for the run. The full editable config stays in `report.configs`. |
 | `report` | `configs` | `{...}` | The full container config snapshot. It uses the same keys that `suggestion.changes[].key` targets (`envVars`, `dxwrapperConfig`, `graphicsDriverConfig`, `wincomponents`, …). |
 | `report` | `intent`, `goals[]`, `symptoms[]` | `optimize`, `["performance"]`, `["stutter"]` | See [Primary Workflow](#primary-workflow-fix--optimize-game-config). Suggested `symptoms`: `crash_on_start`, `crash_ingame`, `black_screen`, `hang`, `stutter`, `low_fps`, `graphics_glitch`, `no_audio`, `controller`, `launcher`, `online`. |
-| `report` | `attached[]` | `["log","perf"]` | The names of the multipart parts included in this turn, so the server can tell "not captured" apart from "empty". |
+| `report` | `attached[]` | `["log","perf","game_files"]` | The names of the multipart parts included in this turn, so the server can tell "not captured" apart from "empty". |
 
 Unknown values should be **left out** rather than sent as empty strings. Servers must handle any of these fields being absent.
 
-### Log sources
+### Log & inventory sources
 
 | Multipart part | Content | Produced by |
 |---|---|---|
@@ -598,10 +637,31 @@ Unknown values should be **left out** rather than sent as empty strings. Servers
 | `container_log` *(ext)* | Container boot, Box64/FEXCore, driver and DX wrapper loading, launcher output | GameNative container runtime |
 | `game_log` *(ext)* | The game's own logs and crash files (`Player.log`, `output_log.txt`, `*.dmp` metadata, engine logs) | The game |
 | `dxvk_log` *(ext)* | DXVK / VKD3D-Proton logs | DX wrapper |
+| `game_files` *(ext)* | `GameFileInventory` JSON (`game_files.json.gz`): relative game file paths/sizes (and optional depot summaries) from local manifests or install directory scan. Persisted per conversation. | GameNative |
 | `perf` | Session telemetry: FPS, frame times, CPU/GPU load, temperatures, throttling | GameNative |
 | `cpu_profile` | CPU profile sample | GameNative (on request, `needs_cpu_run`) |
 | `logcat` | Android logcat | Android |
 | `exit_trace` | Hard-exit trace | Android |
+
+**`game_files` (`GameFileInventory`) schema:**
+```json
+{
+  "source": "steam_manifest",
+  "store": "steam",
+  "app_id": "1245620",
+  "build_id": "22984413",
+  "branch": "public",
+  "total_files": 2,
+  "truncated": false,
+  "depots": [
+    { "depot_id": "1245621", "manifest_gid": "1925130620768035844", "file_count": 2 }
+  ],
+  "files": [
+    { "path": "Game/eldenring.exe", "size": 95123456, "depot_id": "1245621" },
+    { "path": "Game/d3d12core.dll", "size": 3145728, "depot_id": "1245621" }
+  ]
+}
+```
 
 All logs are gzipped. The APK should cap each part (suggested: 8 MiB compressed) and keep the **tail** when truncating, because the failure is usually at the end.
 

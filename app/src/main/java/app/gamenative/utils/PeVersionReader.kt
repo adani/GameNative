@@ -2,6 +2,7 @@ package app.gamenative.utils
 
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.Locale
 
 /**
  * Reads the COFF machine type and the RT_VERSION resource (VS_FIXEDFILEINFO plus the
@@ -29,6 +30,9 @@ object PeVersionReader {
     private const val MAX_DIRECTORY_ENTRIES = 4096
     private const val MAX_VERSION_BYTES = 64 * 1024
     private const val SUBDIRECTORY_FLAG = 0x80000000L
+    private const val IMPORT_DIRECTORY = 1
+    private const val MAX_IMPORT_DESCRIPTORS = 256
+    private const val MAX_IMPORT_NAME_BYTES = 128
     private const val LOAD_CONFIG_DIRECTORY = 10
     private const val CHPE_METADATA_OFFSET_64 = 0xC8
 
@@ -39,28 +43,42 @@ object PeVersionReader {
 
     fun read(file: File): Info? = runCatching {
         RandomAccessFile(file, "r").use { raf ->
-            parse(object : Source {
-                override val size = raf.length()
-                override fun bytes(offset: Long, length: Int): ByteArray? {
-                    if (offset < 0 || length < 0 || offset + length > size) return null
-                    val out = ByteArray(length)
-                    raf.seek(offset)
-                    raf.readFully(out)
-                    return out
-                }
-            })
+            parse(fileSource(raf))
         }
     }.getOrNull()
 
     fun read(image: ByteArray): Info? = runCatching {
-        parse(object : Source {
-            override val size = image.size.toLong()
-            override fun bytes(offset: Long, length: Int): ByteArray? {
-                if (offset < 0 || length < 0 || offset + length > size) return null
-                return image.copyOfRange(offset.toInt(), offset.toInt() + length)
-            }
-        })
+        parse(byteArraySource(image))
     }.getOrNull()
+
+    fun readImportedDlls(file: File): Set<String> = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            parseImportedDlls(fileSource(raf))
+        }
+    }.getOrDefault(emptySet())
+
+    fun readImportedDlls(image: ByteArray): Set<String> = runCatching {
+        parseImportedDlls(byteArraySource(image))
+    }.getOrDefault(emptySet())
+
+    private fun fileSource(raf: RandomAccessFile): Source = object : Source {
+        override val size = raf.length()
+        override fun bytes(offset: Long, length: Int): ByteArray? {
+            if (offset < 0 || length < 0 || offset + length > size) return null
+            val out = ByteArray(length)
+            raf.seek(offset)
+            raf.readFully(out)
+            return out
+        }
+    }
+
+    private fun byteArraySource(image: ByteArray): Source = object : Source {
+        override val size = image.size.toLong()
+        override fun bytes(offset: Long, length: Int): ByteArray? {
+            if (offset < 0 || length < 0 || offset + length > size) return null
+            return image.copyOfRange(offset.toInt(), offset.toInt() + length)
+        }
+    }
 
     private fun parse(source: Source): Info? {
         val dos = source.bytes(0, 64) ?: return null
@@ -79,6 +97,63 @@ object PeVersionReader {
         val version = runCatching { versionResource(source, optional, sections, sectionCount) }.getOrNull()
             ?: return Info(machine, null, emptyMap(), hybrid)
         return parseVersionInfo(machine, version).copy(hybrid = hybrid)
+    }
+
+    private fun parseImportedDlls(source: Source): Set<String> {
+        val dos = source.bytes(0, 64) ?: return emptySet()
+        if (dos[0] != 'M'.code.toByte() || dos[1] != 'Z'.code.toByte()) return emptySet()
+        val ntOffset = u32(dos, 0x3C)
+        val nt = source.bytes(ntOffset, 24) ?: return emptySet()
+        if (u32(nt, 0) != 0x00004550L) return emptySet()
+        val sectionCount = u16(nt, 6)
+        val optionalSize = u16(nt, 20)
+        if (sectionCount > MAX_SECTIONS) return emptySet()
+        val optional = source.bytes(ntOffset + 24, optionalSize) ?: return emptySet()
+        if (optional.size < 2) return emptySet()
+        val (countOffset, directoryOffset) = when (u16(optional, 0)) {
+            0x10b -> 92 to 96
+            0x20b -> 108 to 112
+            else -> return emptySet()
+        }
+        val importDirOffset = directoryOffset + IMPORT_DIRECTORY * 8
+        if (optional.size < importDirOffset + 8) return emptySet()
+        if (u32(optional, countOffset) <= IMPORT_DIRECTORY) return emptySet()
+        val importRva = u32(optional, importDirOffset)
+        if (importRva == 0L) return emptySet()
+        val sections = source.bytes(ntOffset + 24 + optionalSize, sectionCount * 40) ?: return emptySet()
+        val importBase = rvaToOffset(importRva, sections, sectionCount) ?: return emptySet()
+
+        val dlls = LinkedHashSet<String>()
+        for (i in 0 until MAX_IMPORT_DESCRIPTORS) {
+            val desc = source.bytes(importBase + i * 20L, 20) ?: break
+            val originalFirstThunk = u32(desc, 0)
+            val timeDateStamp = u32(desc, 4)
+            val forwarderChain = u32(desc, 8)
+            val nameRva = u32(desc, 12)
+            val firstThunk = u32(desc, 16)
+            if (originalFirstThunk == 0L && timeDateStamp == 0L && forwarderChain == 0L && nameRva == 0L && firstThunk == 0L) {
+                break
+            }
+            if (nameRva == 0L) continue
+            val nameOffset = rvaToOffset(nameRva, sections, sectionCount) ?: continue
+            readAsciiName(source, nameOffset)?.let { dlls.add(it.lowercase(Locale.ROOT)) }
+        }
+        return dlls
+    }
+
+    private fun readAsciiName(source: Source, offset: Long): String? {
+        if (offset < 0 || offset >= source.size) return null
+        val len = minOf(MAX_IMPORT_NAME_BYTES.toLong(), source.size - offset).toInt()
+        if (len <= 0) return null
+        val chunk = source.bytes(offset, len) ?: return null
+        val sb = StringBuilder()
+        for (byte in chunk) {
+            val ch = byte.toInt() and 0xFF
+            if (ch == 0) break
+            if (ch !in 0x20..0x7E) return null
+            sb.append(ch.toChar())
+        }
+        return sb.toString().trim().takeIf { it.isNotEmpty() }
     }
 
     private fun isHybrid(source: Source, optional: ByteArray, sections: ByteArray, sectionCount: Int): Boolean {

@@ -13,8 +13,10 @@ import app.gamenative.api.SupportApi
 import java.io.File
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -79,16 +81,16 @@ object LocalSupportRepository {
             )
         }
 
-    private fun buildRequest(
+    private suspend fun buildRequest(
         record: LocalSupportStore.LocalConversationRecord,
         turnType: String,
         messageText: String? = null,
         report: JSONObject? = null,
         filesContext: AiAgentModels.FilesContext? = null,
         feedback: AiAgentModels.FeedbackPayload? = null,
-    ): AiAgentModels.HandoffRequest {
+    ): AiAgentModels.HandoffRequest = withContext(Dispatchers.IO) {
         val ctx = appContext
-        return AiAgentModels.HandoffRequest(
+        AiAgentModels.HandoffRequest(
             conversationId = record.id,
             turnId = UUID.randomUUID().toString(),
             turnType = turnType,
@@ -102,6 +104,21 @@ object LocalSupportRepository {
             history = historyOf(record),
             filesContext = filesContext,
             feedback = feedback,
+        )
+    }
+
+    private suspend fun withGameFiles(
+        attachments: AiAgentModels.DiagnosticAttachments,
+        appId: String?,
+        gameInfo: AiAgentModels.GameInfo,
+    ): AiAgentModels.DiagnosticAttachments {
+        if (AiAgentModels.DiagnosticAttachmentKind.GAME_FILES in attachments.existing()) return attachments
+        val ctx = appContext ?: return attachments
+        val gzFile = withContext(Dispatchers.IO) {
+            runCatching { GameInventoryCollector.collectGzipFile(ctx, appId, gameInfo) }.getOrNull()
+        } ?: return attachments
+        return AiAgentModels.DiagnosticAttachments(
+            attachments.files + (AiAgentModels.DiagnosticAttachmentKind.GAME_FILES to gzFile),
         )
     }
 
@@ -312,10 +329,7 @@ object LocalSupportRepository {
             AiAgentModels.TURN_REPORT
         }
 
-        val reportCopy = JSONObject(report.toString()).apply {
-            val attached = attachments.partNames()
-            if (attached.isNotEmpty()) put("attached", JSONArray(attached))
-        }
+        val reportCopy = JSONObject(report.toString())
 
         val (withUser, userMsg) = appendMessage(
             record = baseRecord.copy(
@@ -339,13 +353,17 @@ object LocalSupportRepository {
             messageText = issueText.ifBlank { null },
             report = reportCopy,
         )
+        val effectiveAttachments = withGameFiles(attachments, withUser.appId, request.game)
+        val attached = effectiveAttachments.partNames()
+        if (attached.isNotEmpty()) reportCopy.put("attached", JSONArray(attached))
+
         return executeHandoff(
             record = withUser,
             userMsg = userMsg,
             turnType = turnType,
             failedText = issueText.ifBlank { null },
             request = request,
-            attachments = attachments,
+            attachments = effectiveAttachments,
             onProgress = onProgress,
         )
     }
@@ -357,6 +375,7 @@ object LocalSupportRepository {
         val trimmed = text.trim().take(SupportApi.TEXT_MAX)
         if (trimmed.isEmpty()) return ApiResult.HttpError(400, "empty_message")
         val existing = store().getRecord(conversationId) ?: return ApiResult.HttpError(404, "not_found")
+        val isFirstUserTurn = existing.messages.none { it.kind == SupportApi.KIND_USER }
         val (withUser, userMsg) = appendMessage(
             record = existing.copy(
                 state = SupportApi.STATE_WAITING,
@@ -370,7 +389,12 @@ object LocalSupportRepository {
         )
         store().saveRecord(withUser)
         val request = buildRequest(withUser, AiAgentModels.TURN_MESSAGE, messageText = trimmed)
-        return executeHandoff(withUser, userMsg, AiAgentModels.TURN_MESSAGE, trimmed, request)
+        val attachments = if (isFirstUserTurn) {
+            withGameFiles(AiAgentModels.DiagnosticAttachments.EMPTY, withUser.appId, request.game)
+        } else {
+            AiAgentModels.DiagnosticAttachments.EMPTY
+        }
+        return executeHandoff(withUser, userMsg, AiAgentModels.TURN_MESSAGE, trimmed, request, attachments)
     }
 
     suspend fun sendFolderListing(
@@ -461,6 +485,7 @@ object LocalSupportRepository {
         }
         val existing = store().getRecord(conversationId) ?: return SupportApi.FixRequestResult.Failed("not_found")
         if (existing.activeJobId != null) return SupportApi.FixRequestResult.InProgress
+        val isFirstUserTurn = existing.messages.none { it.kind == SupportApi.KIND_USER }
         val (withUser, _) = appendMessage(
             record = existing.copy(
                 state = SupportApi.STATE_WAITING,
@@ -473,7 +498,12 @@ object LocalSupportRepository {
         )
         store().saveRecord(withUser)
         val request = buildRequest(withUser, AiAgentModels.TURN_FIX_REQUEST, messageText = "Please prepare a custom fix.")
-        return when (val result = activeTransport().handoff(request)) {
+        val attachments = if (isFirstUserTurn) {
+            withGameFiles(AiAgentModels.DiagnosticAttachments.EMPTY, withUser.appId, request.game)
+        } else {
+            AiAgentModels.DiagnosticAttachments.EMPTY
+        }
+        return when (val result = activeTransport().handoff(request, attachments)) {
             is ApiResult.Success -> {
                 val resp = result.data
                 val updated = when {
@@ -521,7 +551,9 @@ object LocalSupportRepository {
         store().saveRecord(updated)
         if (AiServerConfig.isConfigured()) {
             val outcomeReport = if (solved) {
-                AiContextCollector.liveConfigsReport(appContext, updated.appId, updated.game)
+                withContext(Dispatchers.IO) {
+                    AiContextCollector.liveConfigsReport(appContext, updated.appId, updated.game)
+                }
             } else {
                 null
             }

@@ -4,6 +4,10 @@ import android.content.Context
 import app.gamenative.api.SupportFilesRequest
 import app.gamenative.data.GameSource
 import app.gamenative.service.SteamService
+import app.gamenative.service.amazon.AmazonService
+import app.gamenative.service.epic.EpicService
+import app.gamenative.service.gog.GOGService
+import app.gamenative.service.store.StoreGames
 import app.gamenative.utils.ContainerUtils
 import app.gamenative.utils.CustomGameScanner
 import com.winlator.xenvironment.ImageFs
@@ -21,16 +25,50 @@ object SupportGameFiles {
     private const val BUFFER = 256 * 1024
 
     fun installRoot(context: Context, appId: String): File? {
-        val path = when (ContainerUtils.extractGameSourceFromContainerId(appId)) {
-            GameSource.STEAM -> SteamService.getAppDirPath(ContainerUtils.extractGameIdFromContainerId(appId))
-            GameSource.CUSTOM_GAME -> CustomGameScanner.getFolderPathFromAppId(appId)
-            else -> if (ContainerUtils.hasContainer(context, appId)) {
-                ContainerUtils.getADrivePath(ContainerUtils.getContainer(context, appId).drives)
-            } else {
-                null
+        val source = ContainerUtils.extractGameSourceFromContainerId(appId)
+        val path = when (source) {
+            GameSource.STEAM -> runCatching {
+                SteamService.getAppDirPath(ContainerUtils.extractGameIdFromContainerId(appId))
+            }.getOrNull()
+            GameSource.CUSTOM_GAME -> runCatching {
+                CustomGameScanner.getFolderPathFromAppId(appId)
+            }.getOrNull()
+            else -> {
+                val containerDrive = runCatching {
+                    if (ContainerUtils.hasContainer(context, appId)) {
+                        ContainerUtils.getADrivePath(ContainerUtils.getContainer(context, appId).drives)
+                    } else {
+                        null
+                    }
+                }.getOrNull()?.takeIf { it.isNotEmpty() && File(it).isDirectory }
+                containerDrive ?: storeInstallPath(source, appId)
             }
         }
         return path?.takeIf { it.isNotEmpty() }?.let { File(it) }?.takeIf { it.isDirectory }
+    }
+
+    private fun storeInstallPath(source: GameSource, appId: String): String? = when (source) {
+        GameSource.GOG -> runCatching {
+            val gogId = source.idOf(appId)
+            GOGService.getInstallPath(gogId)?.takeIf { it.isNotEmpty() }
+                ?: GOGService.getGOGGameOf(gogId)?.installPath
+        }.getOrNull()
+        GameSource.EPIC -> runCatching {
+            val numericId = ContainerUtils.extractGameIdFromContainerId(appId)
+            EpicService.getInstallPath(numericId)?.takeIf { it.isNotEmpty() }
+                ?: EpicService.getEpicGameOf(numericId)?.installPath
+        }.getOrNull()
+        GameSource.AMAZON -> runCatching {
+            val numericId = ContainerUtils.extractGameIdFromContainerId(appId)
+            AmazonService.getInstallPathByAppId(numericId)?.takeIf { it.isNotEmpty() }
+                ?: AmazonService.getAmazonGameByAppId(numericId)?.installPath
+        }.getOrNull()
+        GameSource.EA, GameSource.UBISOFT -> runCatching {
+            val numericId = ContainerUtils.extractGameIdFromContainerId(appId)
+            StoreGames.installPath(numericId)?.takeIf { it.isNotEmpty() }
+                ?: StoreGames.game(numericId)?.installPath
+        }.getOrNull()
+        GameSource.STEAM, GameSource.CUSTOM_GAME -> null
     }
 
     enum class UserRoot(val token: String, val subPath: String, val inPrefix: Boolean = false) {
